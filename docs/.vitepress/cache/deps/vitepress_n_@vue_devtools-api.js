@@ -1,4 +1,4 @@
-//#region node_modules/@vue/devtools-shared/dist/index.js
+// node_modules/.bun/@vue+devtools-shared@8.2.1/node_modules/@vue/devtools-shared/dist/index.js
 var __create$1 = Object.create;
 var __defProp$1 = Object.defineProperty;
 var __getOwnPropDesc$1 = Object.getOwnPropertyDescriptor;
@@ -189,8 +189,7 @@ function isUrlString(str) {
 * @description A really fast deep clone alternative
 */
 var deepClone = (0, import_rfdc.default)({ circles: true });
-//#endregion
-//#region node_modules/perfect-debounce/dist/index.mjs
+// node_modules/.bun/perfect-debounce@2.1.0/node_modules/perfect-debounce/dist/index.mjs
 var DEBOUNCE_DEFAULTS = { trailing: true };
 /**
 Debounce functions
@@ -276,8 +275,7 @@ function debounce(fn, wait = 25, options = {}) {
 async function _applyPromised(fn, _this, args) {
 	return await fn.apply(_this, args);
 }
-//#endregion
-//#region node_modules/@vue/devtools-kit/node_modules/hookable/dist/index.mjs
+// node_modules/.bun/hookable@5.5.3/node_modules/hookable/dist/index.mjs
 function flatHooks(configHooks, hooks = {}, parentName) {
 	for (const key in configHooks) {
 		const subHook = configHooks[key];
@@ -432,8 +430,7 @@ var Hookable = class {
 function createHooks() {
 	return new Hookable();
 }
-//#endregion
-//#region node_modules/birpc/dist/index.mjs
+// node_modules/.bun/birpc@2.9.0/node_modules/birpc/dist/index.mjs
 var { clearTimeout: clearTimeout$1, setTimeout: setTimeout$1 } = globalThis;
 Math.random.bind(Math);
 var __commonJSMin = (cb, mod) => () => (mod || cb((mod = { exports: {} }).exports, mod), mod.exports);
@@ -568,7 +565,7 @@ var COMPONENT_NAME_ELEMENT_ID = "__vue-devtools-component-inspector__name__";
 var INDICATOR_ELEMENT_ID = "__vue-devtools-component-inspector__indicator__";
 var containerStyles = {
 	display: "block",
-	zIndex: 2147483640,
+	zIndex: 0x7ffffff8,
 	position: "fixed",
 	backgroundColor: "#42b88325",
 	border: "1px solid #42b88350",
@@ -3334,7 +3331,7 @@ var isError = (payload) => payload instanceof Error;
 var isNaNValue = (payload) => typeof payload === "number" && isNaN(payload);
 var isPrimitive = (payload) => isBoolean(payload) || isNull$1(payload) || isUndefined$1(payload) || isNumber(payload) || isString(payload) || isSymbol(payload);
 var isBigint = (payload) => typeof payload === "bigint";
-var isInfinite = (payload) => payload === Infinity || payload === -Infinity;
+var isInfinite = (payload) => payload === 1e400 || payload === -1e400;
 var isTypedArray = (payload) => ArrayBuffer.isView(payload) && !(payload instanceof DataView);
 var isURL = (payload) => payload instanceof URL;
 var escapeKey = (key) => key.replace(/\./g, "\\.");
@@ -3406,7 +3403,7 @@ var simpleRules = [
 		if (v > 0) return "Infinity";
 		else return "-Infinity";
 	}, Number),
-	simpleTransformation((v) => v === 0 && 1 / v === -Infinity, "number", () => {
+	simpleTransformation((v) => v === 0 && 1 / v === -1e400, "number", () => {
 		return "-0";
 	}, Number),
 	simpleTransformation(isURL, "URL", (v) => v.toString(), (v) => new URL(v))
@@ -3541,9 +3538,7 @@ var getDeep = (object, path) => {
 				case "key":
 					object = keyOfRow;
 					break;
-				case "value":
-					object = object.get(keyOfRow);
-					break;
+				case "value": object = object.get(keyOfRow);
 			}
 		} else object = object[key];
 	}
@@ -3571,9 +3566,7 @@ var setDeep = (object, path, mapper) => {
 				case "key":
 					parent = keyOfRow;
 					break;
-				case "value":
-					parent = parent.get(keyOfRow);
-					break;
+				case "value": parent = parent.get(keyOfRow);
 			}
 		}
 	}
@@ -3598,9 +3591,7 @@ var setDeep = (object, path, mapper) => {
 				if (newKey !== keyToRow) parent.delete(keyToRow);
 				break;
 			}
-			case "value":
-				parent.set(keyToRow, mapper(parent.get(keyToRow)));
-				break;
+			case "value": parent.set(keyToRow, mapper(parent.get(keyToRow)));
 		}
 	}
 	return object;
@@ -3727,8 +3718,7 @@ function copy(target, options = {}) {
 	const symbols = Object.getOwnPropertySymbols(target);
 	return [...props, ...symbols].reduce((carry, key) => {
 		if (isArray$1(options.props) && !options.props.includes(key)) return carry;
-		const val = target[key];
-		assignProp(carry, key, copy(val, options), target, options.nonenumerable);
+		assignProp(carry, key, copy(target[key], options), target, options.nonenumerable);
 		return carry;
 	}, {});
 }
@@ -3810,5 +3800,4 @@ target.__VUE_DEVTOOLS_KIT_RPC_SERVER__ ??= null;
 target.__VUE_DEVTOOLS_KIT_VITE_RPC_CLIENT__ ??= null;
 target.__VUE_DEVTOOLS_KIT_VITE_RPC_SERVER__ ??= null;
 target.__VUE_DEVTOOLS_KIT_BROADCAST_RPC_SERVER__ ??= null;
-//#endregion
 export { addCustomCommand, addCustomTab, onDevToolsClientConnected, onDevToolsConnected, removeCustomCommand, setupDevToolsPlugin, setupDevToolsPlugin as setupDevtoolsPlugin };
