@@ -10,7 +10,7 @@
 | `defaultBrowser` | `'chrome'` / `'firefox'` | ブラウザ指定 mode 以外で使用。その場合は指定必須 |
 | `staticTransform` | `boolean` | `true`。browser/chrome namespace の変換のみ制御 |
 | `unavailableApi` | `'error'` / `'warn'` / `'ignore'` | `'error'`。namespace 変換とは独立 |
-| `i18n` | `boolean` または `{ enabled?: boolean, localeDir?: string }` | 無効。locale ディレクトリの既定値は `src/locale` |
+| `i18n` | `boolean` または `{ enabled?: boolean, localeDir?: string, defaultLocale?: string }` | 無効。locale ディレクトリの既定値は `src/locale` |
 | `unlistedScripts` | `Record<string, string>` | `{}`。スクリプト名とソースの対応 |
 
 旧 `browser`、`injectGlobals`、`unlistedScript`、`zipArtifacts` は廃止しました。
@@ -78,7 +78,7 @@ await injectScript('mainWorld', { keepInDom: true })
 ## `i18n`
 
 ```ts
-webext({ manifest, i18n: { localeDir: 'src/locale' } })
+webext({ manifest, i18n: { localeDir: 'src/locale', defaultLocale: 'en' } })
 ```
 
 `defineLocale` からメッセージ ID と `_locales/<locale>/messages.json` を生成します。
@@ -86,6 +86,8 @@ webext({ manifest, i18n: { localeDir: 'src/locale' } })
 内容が変わらなければ型定義を書き直しません。
 `t(id)` は `staticTransform` に関係なく、対象に合わせて
 `chrome.i18n.getMessage` / `browser.i18n.getMessage` に変換します。
+
+i18n を有効にする場合、`manifest.default_locale` が必要です。locale が1つだけなら自動設定され、複数ある場合は `manifest.default_locale` または `i18n.defaultLocale` を指定します。locale の値は静的なリテラルに限り、spread や計算式はビルドエラーになります。
 
 ## messaging
 
@@ -109,6 +111,7 @@ await sendMessageToTab(1, 'getProfile', { userId: '42' })
 - `build.manifest` は常に有効です。独自ファイル名も使えますが、`manifest.json` は拡張機能用に予約しています。
 - 出力は1つに限定し、`build.rolldownOptions.output` の配列指定は設定時にエラーにします。ブラウザごとに mode を変えてビルドしてください。
 - 出力ファイル名は変更しません。リソースは Vite build manifest から、HTML ページは出力 HTML アセットの情報からパスを解決します。Vite manifest の HTML エントリはページではなく JS chunk を指すためです。
+- `content_scripts[].css` はビルド入力になります。静的な manifest リソースはビルド出力・`public/`・プロジェクト直下から解決します。script・HTML・CSS の解決に失敗した場合はビルドを失敗させます。
 - `vite` は `write: true` / `minify: false` の watch ビルドも起動します。変更後の拡張機能再読み込みは手動です。
 
 ## ZIP 用 mode
@@ -120,4 +123,6 @@ vite build --mode firefox-zip
 
 この mode では、出力をディスクに書き込む場合に常に ZIP を生成します。
 通常の `chrome` / `firefox` mode では生成しません。
+
+source zip は Git リポジトリでは `.gitignore` を尊重し、ビルド成果物・依存関係・`.env*`、`.npmrc`、秘密鍵、証明書などの機密ファイルを常に除外します。
 `webext` の ZIP オプションはなく、mode のみで切り替えます。

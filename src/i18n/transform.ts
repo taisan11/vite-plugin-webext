@@ -1,5 +1,6 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { parseSync } from 'rolldown/utils'
 import {
   createMagicString,
   finishMagicStringTransform,
@@ -22,12 +23,15 @@ const I18N_IMPORT_SOURCES = new Set([
 export interface I18nOptions {
   enabled?: boolean
   localeDir?: string
+  /** Locale used when the manifest does not define `default_locale`. */
+  defaultLocale?: string
 }
 
 export interface ResolvedI18nOptions {
   enabled: boolean
   localeDir: string
   generatedDtsPath: string
+  defaultLocale?: string
 }
 
 interface RewriteI18nResult {
@@ -63,7 +67,13 @@ export function resolveI18nOptions(i18n?: boolean | I18nOptions): ResolvedI18nOp
     enabled: i18n.enabled ?? true,
     localeDir,
     generatedDtsPath: normalizePath(path.join(localeDir, DEFAULT_DTS_NAME)),
+    defaultLocale: normalizeLocaleCode(i18n.defaultLocale),
   }
+}
+
+export function normalizeLocaleCode(locale: string | undefined): string | undefined {
+  const normalized = locale?.trim().replace(/-/g, '_')
+  return normalized || undefined
 }
 
 export async function prepareI18nArtifacts(
@@ -83,11 +93,12 @@ export async function prepareI18nArtifacts(
   const localeEntries: LocaleEntryData[] = []
   for (const filePath of localeFiles) {
     const source = await fs.readFile(filePath, 'utf8')
-    for (const id of extractDefineLocaleMessageIds(source)) {
+    const program = parseLocaleProgram(source, filePath)
+    for (const id of extractDefineLocaleMessageIdsFromProgram(program, filePath)) {
       messageIds.add(id)
     }
     const localeCode = extractLocaleCodeFromFilePath(filePath)
-    const entry = extractDefineLocaleEntries(source, localeCode)
+    const entry = extractDefineLocaleEntryFromProgram(program, localeCode, filePath)
     if (entry) {
       localeEntries.push(entry)
     }
@@ -149,7 +160,7 @@ export function rewriteI18nTCalls(
     const serializedArgs = args
       .map((arg) => {
         if (typeof arg.start !== 'number' || typeof arg.end !== 'number') return ''
-        return code.slice(arg.start, arg.end)
+        return magic.slice(arg.start, arg.end)
       })
       .filter((arg) => arg.length > 0)
       .join(', ')
@@ -290,254 +301,42 @@ async function readLocaleFiles(localeDir: string): Promise<string[]> {
   return results.sort((a, b) => a.localeCompare(b))
 }
 
-export function extractDefineLocaleMessageIds(source: string): Set<string> {
-  const ids = new Set<string>()
-  let searchIndex = 0
-  while (searchIndex < source.length) {
-    const defineLocaleIndex = source.indexOf('defineLocale', searchIndex)
-    if (defineLocaleIndex === -1) break
-
-    const parenIndex = source.indexOf('(', defineLocaleIndex)
-    if (parenIndex === -1) break
-    const objectStart = findNextNonSpaceIndex(source, parenIndex + 1)
-    if (objectStart === -1 || source[objectStart] !== '{') {
-      searchIndex = parenIndex + 1
-      continue
-    }
-
-    const objectEnd = findMatchingBrace(source, objectStart)
-    if (objectEnd === -1) {
-      searchIndex = objectStart + 1
-      continue
-    }
-
-    const objectText = source.slice(objectStart + 1, objectEnd)
-    for (const key of extractTopLevelObjectLiteralKeys(objectText)) {
-      ids.add(key)
-    }
-    searchIndex = objectEnd + 1
-  }
-
-  return ids
-}
-
-function extractTopLevelObjectLiteralKeys(source: string): string[] {
-  const keys: string[] = []
-  const properties = splitTopLevelObjectProperties(source)
-  for (const property of properties) {
-    const parsed = parseObjectPropertyKey(property)
-    if (parsed) {
-      keys.push(parsed.key)
-    }
-  }
-  return keys
-}
-
 export interface LocaleEntryData {
   locale: string
   messages: Record<string, unknown>
 }
 
-function extractDefineLocaleEntries(source: string, localeCode: string): LocaleEntryData | null {
-  let searchIndex = 0
-  while (searchIndex < source.length) {
-    const defineLocaleIndex = source.indexOf('defineLocale', searchIndex)
-    if (defineLocaleIndex === -1) break
-
-    const parenIndex = source.indexOf('(', defineLocaleIndex)
-    if (parenIndex === -1) break
-    const objectStart = findNextNonSpaceIndex(source, parenIndex + 1)
-    if (objectStart === -1 || source[objectStart] !== '{') {
-      searchIndex = parenIndex + 1
-      continue
-    }
-
-    const objectEnd = findMatchingBrace(source, objectStart)
-    if (objectEnd === -1) {
-      searchIndex = objectStart + 1
-      continue
-    }
-
-    const objectText = source.slice(objectStart + 1, objectEnd)
-    const messages: Record<string, unknown> = {}
-    const properties = splitTopLevelObjectProperties(objectText)
-    for (const property of properties) {
-      const parsed = parseObjectPropertyKey(property)
-      if (parsed) {
-        messages[parsed.key] = parsePropertyValue(parsed.valueText)
-      }
-    }
-
-    return { locale: localeCode, messages }
-  }
-
-  return null
+export function extractDefineLocaleMessageIds(source: string, filename = 'locale.ts'): Set<string> {
+  return extractDefineLocaleMessageIdsFromProgram(parseLocaleProgram(source, filename), filename)
 }
 
-function parsePropertyValue(valueText: string): unknown {
-  const trimmed = valueText.trim()
-  if (!trimmed) return ''
-
-  if (trimmed[0] === '{') {
-    const end = findMatchingBrace(trimmed, 0)
-    if (end === trimmed.length - 1) {
-      return parseNestedObject(trimmed.slice(1, end))
-    }
+function extractDefineLocaleMessageIdsFromProgram(program: AstNode, filename: string): Set<string> {
+  const ids = new Set<string>()
+  for (const object of findDefineLocaleObjects(program, filename)) {
+    for (const property of objectProperties(object, filename)) ids.add(property.key)
   }
-
-  if (trimmed[0] === '[') {
-    const end = findMatchingBracket(trimmed, 0)
-    if (end === trimmed.length - 1) {
-      return parseNestedArray(trimmed.slice(1, end))
-    }
-  }
-
-  if ((trimmed[0] === '"' || trimmed[0] === "'" || trimmed[0] === '`') && trimmed.length >= 2) {
-    const quote = trimmed[0]
-    if (trimmed[trimmed.length - 1] === quote) {
-      return unescapeQuotedKey(trimmed.slice(1, -1))
-    }
-  }
-
-  if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
-    return Number(trimmed)
-  }
-
-  if (trimmed === 'true') return true
-  if (trimmed === 'false') return false
-  if (trimmed === 'null') return null
-  if (trimmed === 'undefined') return undefined
-
-  return trimmed
+  return ids
 }
 
-function parseNestedObject(source: string): Record<string, unknown> {
-  const result: Record<string, unknown> = {}
-  const properties = splitTopLevelObjectProperties(source)
-  for (const property of properties) {
-    const parsed = parseObjectPropertyKey(property)
-    if (parsed) {
-      result[parsed.key] = parsePropertyValue(parsed.valueText)
+function extractDefineLocaleEntryFromProgram(
+  program: AstNode,
+  localeCode: string,
+  filename: string,
+): LocaleEntryData | null {
+  const [object] = findDefineLocaleObjects(program, filename)
+  if (!object) return null
+
+  const messages: Record<string, unknown> = {}
+  for (const property of objectProperties(object, filename)) {
+    const value = literalValue(property.value, `${filename}:${property.key}`)
+    if (typeof value !== 'string' && !isPlainObject(value)) {
+      throw new Error(
+        `[vite-plugin-webext] Locale message "${property.key}" in "${filename}" must be a string or an object.`,
+      )
     }
+    messages[property.key] = value
   }
-  return result
-}
-
-function parseNestedArray(source: string): unknown[] {
-  const items: unknown[] = []
-  const trimmed = source.trim()
-  if (!trimmed) return items
-
-  let depth = 0
-  let inString: '"' | "'" | '`' | null = null
-  let escaped = false
-  let start = 0
-
-  for (let i = 0; i < trimmed.length; i++) {
-    const char = trimmed[i]
-
-    if (inString) {
-      if (escaped) {
-        escaped = false
-        continue
-      }
-      if (char === '\\') {
-        escaped = true
-        continue
-      }
-      if (char === inString) {
-        inString = null
-      }
-      continue
-    }
-
-    if (char === '"' || char === "'" || char === '`') {
-      inString = char
-      continue
-    }
-
-    if (char === '{' || char === '[' || char === '(') {
-      depth++
-      continue
-    }
-    if (char === '}' || char === ']' || char === ')') {
-      depth--
-      continue
-    }
-
-    if (depth === 0 && char === ',') {
-      const item = trimmed.slice(start, i).trim()
-      if (item) items.push(parsePropertyValue(item))
-      start = i + 1
-    }
-  }
-
-  const lastItem = trimmed.slice(start).trim()
-  if (lastItem) items.push(parsePropertyValue(lastItem))
-
-  return items
-}
-
-function findMatchingBracket(source: string, openIndex: number): number {
-  let depth = 0
-  let inString: '"' | "'" | '`' | null = null
-  let escaped = false
-  let inLineComment = false
-  let inBlockComment = false
-
-  for (let i = openIndex; i < source.length; i++) {
-    const char = source[i]
-    const next = source[i + 1]
-
-    if (inLineComment) {
-      if (char === '\n') inLineComment = false
-      continue
-    }
-    if (inBlockComment) {
-      if (char === '*' && next === '/') {
-        inBlockComment = false
-        i++
-      }
-      continue
-    }
-    if (inString) {
-      if (escaped) {
-        escaped = false
-        continue
-      }
-      if (char === '\\') {
-        escaped = true
-        continue
-      }
-      if (char === inString) {
-        inString = null
-      }
-      continue
-    }
-
-    if (char === '/' && next === '/') {
-      inLineComment = true
-      i++
-      continue
-    }
-    if (char === '/' && next === '*') {
-      inBlockComment = true
-      i++
-      continue
-    }
-    if (char === '"' || char === "'" || char === '`') {
-      inString = char
-      continue
-    }
-
-    if (char === '[') depth++
-    if (char === ']') {
-      depth--
-      if (depth === 0) return i
-    }
-  }
-
-  return -1
+  return { locale: localeCode, messages }
 }
 
 export function transformLocaleEntriesToMessagesJson(
@@ -558,381 +357,168 @@ export function transformLocaleEntriesToMessagesJson(
   return result
 }
 
-function splitTopLevelObjectProperties(source: string): string[] {
-  const properties: string[] = []
-  let inString: '"' | "'" | '`' | null = null
-  let escaped = false
-  let inLineComment = false
-  let inBlockComment = false
-  let braceDepth = 0
-  let bracketDepth = 0
-  let parenDepth = 0
-  let segmentStart = 0
+function parseLocaleProgram(source: string, filename: string): AstNode {
+  const parsed = parseSync(filename, source)
+  if (parsed.errors.length > 0) {
+    const details = parsed.errors
+      .map((error) => typeof error.codeframe === 'string' ? error.codeframe : String(error.message))
+      .join('\n')
+    throw new Error(`[vite-plugin-webext] Could not parse locale file "${filename}":\n${details}`)
+  }
+  return parsed.program as unknown as AstNode
+}
 
-  for (let i = 0; i < source.length; i++) {
-    const char = source[i]
-    const next = source[i + 1]
+function findDefineLocaleObjects(program: AstNode, filename: string): AstNode[] {
+  const objects: AstNode[] = []
+  walkAst(program, (node) => {
+    if (node.type !== 'CallExpression') return
+    const callee = node.callee as AstNode | undefined
+    if (!callee || !isDefineLocaleCallee(callee)) return
+    const args = Array.isArray(node.arguments) ? (node.arguments as AstNode[]) : []
+    const object = args[0] && unwrapExpression(args[0])
+    if (object?.type !== 'ObjectExpression') {
+      throw new Error(
+        `[vite-plugin-webext] defineLocale() in "${filename}" must receive an object literal.`,
+      )
+    }
+    objects.push(object)
+  })
+  return objects
+}
 
-    if (inLineComment) {
-      if (char === '\n') {
-        inLineComment = false
-        segmentStart = i + 1
-      }
-      continue
-    }
-    if (inBlockComment) {
-      if (char === '*' && next === '/') {
-        inBlockComment = false
-        i++
-        segmentStart = i + 1
-      }
-      continue
-    }
-    if (inString) {
-      if (escaped) {
-        escaped = false
-        continue
-      }
-      if (char === '\\') {
-        escaped = true
-        continue
-      }
-      if (char === inString) {
-        inString = null
-      }
-      continue
-    }
+function isDefineLocaleCallee(callee: AstNode): boolean {
+  if (callee.type === 'Identifier') return callee.name === 'defineLocale'
+  if (callee.type !== 'MemberExpression' && callee.type !== 'OptionalMemberExpression') return false
+  if (callee.computed) return false
+  const property = callee.property as AstNode | undefined
+  return property?.type === 'Identifier' && property.name === 'defineLocale'
+}
 
-    if (char === '/' && next === '/') {
-      inLineComment = true
-      i++
-      continue
+interface LocaleObjectProperty {
+  key: string
+  value: AstNode
+}
+
+function objectProperties(object: AstNode, filename: string): LocaleObjectProperty[] {
+  const properties = Array.isArray(object.properties) ? (object.properties as AstNode[]) : []
+  const result: LocaleObjectProperty[] = []
+
+  for (const property of properties) {
+    if (property.type === 'SpreadElement') {
+      throw new Error(`[vite-plugin-webext] Spread properties are not supported in defineLocale() (${filename}).`)
     }
-    if (char === '/' && next === '*') {
-      inBlockComment = true
-      i++
-      continue
-    }
-    if (char === '"' || char === "'" || char === '`') {
-      inString = char
-      continue
+    if (property.type !== 'Property' || property.kind !== 'init' || property.method) {
+      throw new Error(`[vite-plugin-webext] defineLocale() only supports plain object properties (${filename}).`)
     }
 
-    if (char === '{') {
-      braceDepth++
-      continue
+    const key = staticPropertyKey(property, filename)
+    const value = property.value as AstNode | undefined
+    if (!value) {
+      throw new Error(`[vite-plugin-webext] Missing value for locale message "${key}" (${filename}).`)
     }
-    if (char === '}') {
-      braceDepth--
-      continue
-    }
-    if (char === '[') {
-      bracketDepth++
-      continue
-    }
-    if (char === ']') {
-      bracketDepth--
-      continue
-    }
-    if (char === '(') {
-      parenDepth++
-      continue
-    }
-    if (char === ')') {
-      parenDepth--
-      continue
-    }
+    result.push({ key, value })
+  }
 
-    const isTopLevel = braceDepth === 0 && bracketDepth === 0 && parenDepth === 0
-    if (isTopLevel && char === ',') {
-      const property = source.slice(segmentStart, i).trim()
-      if (property) properties.push(property)
-      segmentStart = i + 1
+  return result
+}
+
+function staticPropertyKey(property: AstNode, filename: string): string {
+  const key = property.key as AstNode | undefined
+  if (!key) throw new Error(`[vite-plugin-webext] Missing locale message key (${filename}).`)
+
+  if (property.computed) {
+    const unwrapped = unwrapExpression(key)
+    if (unwrapped.type === 'Literal' && (typeof unwrapped.value === 'string' || typeof unwrapped.value === 'number')) {
+      return String(unwrapped.value)
+    }
+    if (unwrapped.type === 'TemplateLiteral') return templateLiteralValue(unwrapped, filename)
+    throw new Error(`[vite-plugin-webext] Locale message keys must be static strings (${filename}).`)
+  }
+
+  if (key.type === 'Identifier') return String(key.name)
+  if (key.type === 'Literal' && (typeof key.value === 'string' || typeof key.value === 'number')) {
+    return String(key.value)
+  }
+  throw new Error(`[vite-plugin-webext] Locale message keys must be static strings (${filename}).`)
+}
+
+function literalValue(node: AstNode, location: string): unknown {
+  const value = unwrapExpression(node)
+
+  switch (value.type) {
+    case 'Literal': {
+      const literal = value.value
+      if (
+        typeof literal === 'string' ||
+        typeof literal === 'number' ||
+        typeof literal === 'boolean' ||
+        literal === null
+      ) {
+        return literal
+      }
+      break
+    }
+    case 'TemplateLiteral':
+      return templateLiteralValue(value, location)
+    case 'ObjectExpression': {
+      const result: Record<string, unknown> = {}
+      for (const property of objectProperties(value, location)) {
+        result[property.key] = literalValue(property.value, `${location}.${property.key}`)
+      }
+      return result
+    }
+    case 'ArrayExpression': {
+      const elements = Array.isArray(value.elements) ? (value.elements as Array<AstNode | null>) : []
+      return elements.map((element, index) =>
+        element ? literalValue(element, `${location}[${index}]`) : null,
+      )
+    }
+    case 'UnaryExpression': {
+      const operator = value.operator
+      const argument = unwrapExpression(value.argument as AstNode)
+      if ((operator === '-' || operator === '+') && argument.type === 'Literal' && typeof argument.value === 'number') {
+        return operator === '-' ? -argument.value : argument.value
+      }
+      break
     }
   }
 
-  const lastProperty = source.slice(segmentStart).trim()
-  if (lastProperty) properties.push(lastProperty)
-  return properties
+  throw new Error(
+    `[vite-plugin-webext] ${location}: defineLocale() values must be static literals ` +
+      '(strings, numbers, booleans, null, arrays, or objects).',
+  )
 }
 
-function parseObjectPropertyKey(property: string): { key: string; valueText: string } | null {
-  if (property.startsWith('...')) return null
-  const colonIndex = findLastTopLevelColonIndex(property)
-  if (colonIndex === -1) return null
-
-  const rawKey = property.slice(0, colonIndex).trim()
-  if (!rawKey || rawKey.startsWith('[')) return null
-
-  let key: string | null = null
-  if (/^[A-Za-z_$][\w$]*$/.test(rawKey)) key = rawKey
-  else if (/^\d+$/.test(rawKey)) key = rawKey
-  else if (rawKey.length >= 2) {
-    const quote = rawKey[0]
-    const endQuote = rawKey[rawKey.length - 1]
-    if ((quote === '"' || quote === "'" || quote === '`') && endQuote === quote) {
-      key = unescapeQuotedKey(rawKey.slice(1, -1))
-    }
+function templateLiteralValue(node: AstNode, location: string): string {
+  const expressions = Array.isArray(node.expressions) ? node.expressions : []
+  if (expressions.length > 0) {
+    throw new Error(`[vite-plugin-webext] ${location}: template literals must not contain expressions.`)
   }
-
-  if (!key) return null
-
-  let valueText = property.slice(colonIndex + 1).trim()
-  if (valueText.endsWith(',')) valueText = valueText.slice(0, -1).trim()
-
-  return { key, valueText }
-}
-
-function findTopLevelColonIndex(source: string): number {
-  let inString: '"' | "'" | '`' | null = null
-  let escaped = false
-  let inLineComment = false
-  let inBlockComment = false
-  let braceDepth = 0
-  let bracketDepth = 0
-  let parenDepth = 0
-
-  for (let i = 0; i < source.length; i++) {
-    const char = source[i]
-    const next = source[i + 1]
-
-    if (inLineComment) {
-      if (char === '\n') inLineComment = false
-      continue
-    }
-    if (inBlockComment) {
-      if (char === '*' && next === '/') {
-        inBlockComment = false
-        i++
-      }
-      continue
-    }
-    if (inString) {
-      if (escaped) {
-        escaped = false
-        continue
-      }
-      if (char === '\\') {
-        escaped = true
-        continue
-      }
-      if (char === inString) {
-        inString = null
-      }
-      continue
-    }
-
-    if (char === '/' && next === '/') {
-      inLineComment = true
-      i++
-      continue
-    }
-    if (char === '/' && next === '*') {
-      inBlockComment = true
-      i++
-      continue
-    }
-    if (char === '"' || char === "'" || char === '`') {
-      inString = char
-      continue
-    }
-
-    if (char === '{') {
-      braceDepth++
-      continue
-    }
-    if (char === '}') {
-      braceDepth--
-      continue
-    }
-    if (char === '[') {
-      bracketDepth++
-      continue
-    }
-    if (char === ']') {
-      bracketDepth--
-      continue
-    }
-    if (char === '(') {
-      parenDepth++
-      continue
-    }
-    if (char === ')') {
-      parenDepth--
-      continue
-    }
-
-    if (braceDepth === 0 && bracketDepth === 0 && parenDepth === 0 && char === ':') {
-      return i
-    }
+  const quasis = Array.isArray(node.quasis) ? node.quasis : []
+  const first = quasis[0] as { value?: { cooked?: unknown } } | undefined
+  if (typeof first?.value?.cooked !== 'string') {
+    throw new Error(`[vite-plugin-webext] ${location}: invalid template literal value.`)
   }
-
-  return -1
+  return first.value.cooked
 }
 
-function findLastTopLevelColonIndex(source: string): number {
-  let lastIndex = -1
-  let inString: '"' | "'" | '`' | null = null
-  let escaped = false
-  let inLineComment = false
-  let inBlockComment = false
-  let braceDepth = 0
-  let bracketDepth = 0
-  let parenDepth = 0
-
-  for (let i = 0; i < source.length; i++) {
-    const char = source[i]
-    const next = source[i + 1]
-
-    if (inLineComment) {
-      if (char === '\n') inLineComment = false
-      continue
-    }
-    if (inBlockComment) {
-      if (char === '*' && next === '/') {
-        inBlockComment = false
-        i++
-      }
-      continue
-    }
-    if (inString) {
-      if (escaped) {
-        escaped = false
-        continue
-      }
-      if (char === '\\') {
-        escaped = true
-        continue
-      }
-      if (char === inString) {
-        inString = null
-      }
-      continue
-    }
-
-    if (char === '/' && next === '/') {
-      inLineComment = true
-      i++
-      continue
-    }
-    if (char === '/' && next === '*') {
-      inBlockComment = true
-      i++
-      continue
-    }
-    if (char === '"' || char === "'" || char === '`') {
-      inString = char
-      continue
-    }
-
-    if (char === '{') {
-      braceDepth++
-      continue
-    }
-    if (char === '}') {
-      braceDepth--
-      continue
-    }
-    if (char === '[') {
-      bracketDepth++
-      continue
-    }
-    if (char === ']') {
-      bracketDepth--
-      continue
-    }
-    if (char === '(') {
-      parenDepth++
-      continue
-    }
-    if (char === ')') {
-      parenDepth--
-      continue
-    }
-
-    if (braceDepth === 0 && bracketDepth === 0 && parenDepth === 0 && char === ':') {
-      lastIndex = i
-    }
+function unwrapExpression(node: AstNode): AstNode {
+  let current = node
+  while (
+    current.type === 'TSAsExpression' ||
+    current.type === 'TSSatisfiesExpression' ||
+    current.type === 'TSNonNullExpression' ||
+    current.type === 'TSTypeAssertion' ||
+    current.type === 'TSInstantiationExpression' ||
+    current.type === 'ParenthesizedExpression'
+  ) {
+    const expression = current.expression as AstNode | undefined
+    if (!expression || typeof expression !== 'object') break
+    current = expression
   }
-
-  return lastIndex
+  return current
 }
 
-function unescapeQuotedKey(value: string): string {
-  return value
-    .replace(/\\(['"`\\])/g, '$1')
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-}
-
-function findNextNonSpaceIndex(source: string, fromIndex: number): number {
-  for (let i = fromIndex; i < source.length; i++) {
-    const char = source[i]
-    if (!char) break
-    if (!/\s/.test(char)) return i
-  }
-  return -1
-}
-
-function findMatchingBrace(source: string, openIndex: number): number {
-  let depth = 0
-  let inString: '"' | "'" | '`' | null = null
-  let escaped = false
-  let inLineComment = false
-  let inBlockComment = false
-
-  for (let i = openIndex; i < source.length; i++) {
-    const char = source[i]
-    const next = source[i + 1]
-
-    if (inLineComment) {
-      if (char === '\n') inLineComment = false
-      continue
-    }
-    if (inBlockComment) {
-      if (char === '*' && next === '/') {
-        inBlockComment = false
-        i++
-      }
-      continue
-    }
-    if (inString) {
-      if (escaped) {
-        escaped = false
-        continue
-      }
-      if (char === '\\') {
-        escaped = true
-        continue
-      }
-      if (char === inString) {
-        inString = null
-      }
-      continue
-    }
-
-    if (char === '/' && next === '/') {
-      inLineComment = true
-      i++
-      continue
-    }
-    if (char === '/' && next === '*') {
-      inBlockComment = true
-      i++
-      continue
-    }
-    if (char === '"' || char === "'" || char === '`') {
-      inString = char
-      continue
-    }
-
-    if (char === '{') depth++
-    if (char === '}') {
-      depth--
-      if (depth === 0) return i
-    }
-  }
-
-  return -1
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

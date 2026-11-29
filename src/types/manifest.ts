@@ -637,10 +637,8 @@ export interface StorageManagedSchemaProperty {
 }
 
 export interface StorageManaged {
-  schema?: {
-    type: "object";
-    properties: Record<string, StorageManagedSchemaProperty>;
-  };
+  /** Path to a JSON schema file describing managed storage values */
+  managed_schema?: RelativePath;
 }
 
 // ---------------------------------------------------------------------------

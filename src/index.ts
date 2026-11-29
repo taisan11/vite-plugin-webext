@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
 import { Uint8ArrayReader, Uint8ArrayWriter, ZipWriter } from '@zip.js/zip.js'
 import type { Plugin } from 'vite'
 import { bundleStandaloneScripts } from './standalone.ts'
@@ -13,6 +15,7 @@ import {
   rewriteApiNamespaces,
 } from './browser/api-transform.ts'
 import {
+  normalizeLocaleCode,
   prepareI18nArtifacts,
   resolveI18nOptions,
   rewriteI18nTCalls,
@@ -20,7 +23,7 @@ import {
   type I18nOptions,
   type LocaleEntryData,
 } from './i18n/transform.ts'
-import type { MagicStringLike } from './magic-string.ts'
+import { createMagicString, type MagicStringLike } from './magic-string.ts'
 import { rewriteMessagingCalls } from './messaging/transform.ts'
 import type { WebExtensionManifest } from './types/manifest.ts'
 import { mergeBuildInputs } from './utils/build-inputs.ts'
@@ -42,6 +45,7 @@ export type BrowserTarget = 'chrome' | 'firefox'
 export type ManifestFactory = (browser: BrowserTarget) => WebExtensionManifest
 
 const UNLISTED_SCRIPT_PATHS_PLACEHOLDER = '__VITE_PLUGIN_WEBEXT_UNLISTED_SCRIPT_PATHS__'
+const execFileAsync = promisify(execFile)
 
 export interface WebExtOptions {
   /** Fallback target when mode is not chrome / firefox (or their -zip modes). */
@@ -116,6 +120,8 @@ export function webext(options: WebExtOptions): Plugin {
   let distRootDir = browserOutDir
   let viteManifestFileName = '.vite/manifest.json'
   let watchedPublicDir = ''
+  let publicDir = ''
+  let copyPublicDir = true
   let isBuild = false
   let isZipMode = false
   let writeBuild = true
@@ -125,88 +131,65 @@ export function webext(options: WebExtOptions): Plugin {
 
   function runTransformPipeline(pipeline: TransformPipelineContext): TransformPipelineResult | null {
     const { ctx, code, id, parse, magic, apiNamespace } = pipeline
-    let transformedCodeForChecks = code
-    let i18nRewriteCount = 0
-    let messagingRewriteCount = 0
-    let namespaceRewriteCount = 0
+    const hasApi = hasApiNamespaceAccess(code)
+    const hasI18n = resolvedI18nOptions.enabled && code.includes('vite-plugin-webext/i18n')
+    const hasMessaging = code.includes('vite-plugin-webext/messaging')
+    if (!hasApi && !hasI18n && !hasMessaging) return null
 
-    if (resolvedI18nOptions.enabled) {
-      const i18nRewritten = rewriteI18nTCalls(
+    const magicString = createMagicString(code, magic ? { magicString: magic } : {})
+    let changes = 0
+
+    if (hasApi) {
+      const currentBrowser = requireBrowser(activeBrowser)
+      const unavailableApis = currentBrowser === 'chrome' ? FIREFOX_ONLY_APIS : CHROME_ONLY_APIS
+      for (const api of unavailableApis) {
+        if (!hasUnavailableApiAccess(code, api, parse)) continue
+        const message = `[vite-plugin-webext] API "${api}" is not available in ${currentBrowser}.\n  → ${id}`
+        if (unavailableApi === 'error') ctx.error(message)
+        else if (unavailableApi === 'warn') ctx.warn(message)
+      }
+
+      if (staticTransform) {
+        changes += rewriteApiNamespaces(
+          code,
+          parse,
+          resolveApiNamespace(currentBrowser),
+          { magicString, returnMagicString: true },
+        ).count
+      }
+    }
+
+    if (hasI18n) {
+      const rewritten = rewriteI18nTCalls(
         code,
         parse,
         localeMessageIds,
-        magic
-          ? { apiNamespace, magicString: magic, returnMagicString: true }
-          : { apiNamespace },
+        { apiNamespace, magicString, returnMagicString: true },
       )
-      if (i18nRewritten.unknownIds.length > 0) {
+      if (rewritten.unknownIds.length > 0) {
         ctx.error(
-          `[vite-plugin-webext] Unknown i18n message id(s): ${i18nRewritten.unknownIds.join(', ')}\n` +
+          `[vite-plugin-webext] Unknown i18n message id(s): ${rewritten.unknownIds.join(', ')}\n` +
             `  → ${id}\n` +
             '  Define ids in src/locale/[localeName].ts using defineLocale({...}).',
         )
       }
-      if (i18nRewritten.count > 0) {
-        i18nRewriteCount = i18nRewritten.count
-        transformedCodeForChecks = magic ? magic.toString() : i18nRewritten.code.toString()
-      }
+      changes += rewritten.count
     }
 
-    const messagingRewritten = rewriteMessagingCalls(
-      magic ? code : transformedCodeForChecks,
-      parse,
-      magic ? { apiNamespace, magicString: magic, returnMagicString: true } : { apiNamespace },
-    )
-    if (messagingRewritten.count > 0) {
-      messagingRewriteCount = messagingRewritten.count
-      transformedCodeForChecks = magic ? magic.toString() : messagingRewritten.code.toString()
-    }
-
-    if (!hasApiNamespaceAccess(transformedCodeForChecks)) {
-      if (i18nRewriteCount === 0 && messagingRewriteCount === 0) return null
-      if (magic) return { code: magic as unknown as string, map: null }
-      return {
-        code: transformedCodeForChecks,
-        map: i18nRewriteCount > 0 ? null : messagingRewritten.map,
-      }
-    }
-
-    const currentBrowser = requireBrowser(activeBrowser)
-    const unavailableApis = currentBrowser === 'chrome' ? FIREFOX_ONLY_APIS : CHROME_ONLY_APIS
-    for (const api of unavailableApis) {
-      if (!hasUnavailableApiAccess(transformedCodeForChecks, api)) continue
-      const message = `[vite-plugin-webext] API "${api}" is not available in ${currentBrowser}.\n  → ${id}`
-      if (unavailableApi === 'error') ctx.error(message)
-      else if (unavailableApi === 'warn') ctx.warn(message)
-    }
-
-    if (staticTransform) {
-      const rewritten = rewriteApiNamespaces(
-        magic ? code : transformedCodeForChecks,
+    if (hasMessaging) {
+      changes += rewriteMessagingCalls(
+        code,
         parse,
-        resolveApiNamespace(currentBrowser),
-        magic ? { magicString: magic, returnMagicString: true } : {},
-      )
-      namespaceRewriteCount = rewritten.count
-      if (magic) {
-        if (i18nRewriteCount === 0 && messagingRewriteCount === 0 && namespaceRewriteCount === 0) return null
-        return { code: magic as unknown as string, map: null }
-      }
-      if (rewritten.count === 0) {
-        if (i18nRewriteCount === 0 && messagingRewriteCount === 0) return null
-        return { code: transformedCodeForChecks, map: null }
-      }
-      return {
-        code: rewritten.code.toString(),
-        map: i18nRewriteCount > 0 || messagingRewriteCount > 0 ? null : rewritten.map,
-      }
+        { apiNamespace, magicString, returnMagicString: true },
+      ).count
     }
 
-    if (i18nRewriteCount === 0 && messagingRewriteCount === 0) return null
+    if (changes === 0) return null
     if (magic) return { code: magic as unknown as string, map: null }
+
     return {
-      code: transformedCodeForChecks,
-      map: i18nRewriteCount > 0 ? null : messagingRewritten.map,
+      code: magicString.toString(),
+      map: (magicString.generateMap?.({ hires: true }) ?? null) as TransformPipelineResult['map'],
     }
   }
 
@@ -274,6 +257,8 @@ export function webext(options: WebExtOptions): Plugin {
       browserOutDir = path.resolve(rootDir, build.outDir)
       distRootDir = path.dirname(browserOutDir)
       watchedPublicDir = build.watch && build.copyPublicDir ? config.publicDir : ''
+      publicDir = config.publicDir
+      copyPublicDir = build.copyPublicDir
       viteManifestFileName = typeof build.manifest === 'string' ? normalizePath(build.manifest) : '.vite/manifest.json'
       writeBuild = build.write
       buildSourcemap = build.sourcemap
@@ -296,6 +281,11 @@ export function webext(options: WebExtOptions): Plugin {
         const prepared = await prepareI18nArtifacts(rootDir, resolvedI18nOptions)
         localeMessageIds = prepared.messageIds
         localeEntries = prepared.localeEntries
+        sourceManifest = resolveManifestDefaultLocale(
+          sourceManifest,
+          localeEntries,
+          resolvedI18nOptions.defaultLocale,
+        )
       }
     },
 
@@ -303,7 +293,11 @@ export function webext(options: WebExtOptions): Plugin {
       order: 'post',
       async handler(_, bundle) {
         const viteManifest = readBuildManifest(bundle, viteManifestFileName)
-        const resolveOutput = createOutputPathResolver(viteManifest, rootDir, automaticInputs, effectiveInputs, bundle)
+        const resolver = createOutputPathResolver(
+          viteManifest, rootDir, automaticInputs, effectiveInputs, bundle,
+          copyPublicDir ? publicDir : false,
+        )
+        const resolveOutput = resolver.resolve
         const scriptPaths = new Map<string, string>()
         for (const [name, source] of Object.entries(configuredUnlistedScripts)) {
           const output = resolveOutput(source)
@@ -322,6 +316,7 @@ export function webext(options: WebExtOptions): Plugin {
         this.emitFile({
           type: 'asset', fileName: 'manifest.json', source: `${JSON.stringify(extensionManifest, null, 2)}\n`,
         })
+        await emitMissingManifestAssets(this, rootDir, publicDir, resolver.missing)
         const replacement = JSON.stringify(Object.fromEntries(scriptPaths))
         for (const output of Object.values(bundle)) {
           if (output.type === 'chunk' && output.code.includes(UNLISTED_SCRIPT_PATHS_PLACEHOLDER)) {
@@ -386,12 +381,51 @@ export function webext(options: WebExtOptions): Plugin {
       await fs.mkdir(distRootDir, { recursive: true })
       const sourceZipPath = path.join(distRootDir, `${currentBrowser}-${version}-source.zip`)
       const distZipPath = path.join(distRootDir, `${currentBrowser}-${version}-dist.zip`)
-      await createSourceZip(rootDir, sourceZipPath)
+      await createSourceZip(rootDir, sourceZipPath, [browserOutDir])
       await createDirectoryZip(browserOutDir, distZipPath)
       await fs.copyFile(distZipPath, path.join(distRootDir, `${currentBrowser}-zip.zip`))
     },
   }
   return plugin
+}
+
+function resolveManifestDefaultLocale(
+  manifest: WebExtensionManifest,
+  entries: LocaleEntryData[],
+  configuredDefault: string | undefined,
+): WebExtensionManifest {
+  const available = new Set(entries.map((entry) => entry.locale))
+  if (available.size === 0) return manifest
+
+  const manifestDefault = normalizeLocaleCode(manifest.default_locale)
+  const optionDefault = normalizeLocaleCode(configuredDefault)
+  if (manifestDefault && optionDefault && manifestDefault !== optionDefault) {
+    throw new Error(
+      `[vite-plugin-webext] manifest.default_locale ("${manifestDefault}") and i18n.defaultLocale ("${optionDefault}") disagree.`,
+    )
+  }
+
+  const fallback = manifestDefault ?? optionDefault
+  if (!fallback) {
+    if (available.size === 1) {
+      const [onlyLocale] = available
+      return { ...manifest, default_locale: onlyLocale }
+    }
+    throw new Error(
+      '[vite-plugin-webext] i18n is enabled but no default locale is configured. ' +
+        'Set manifest.default_locale or i18n.defaultLocale. ' +
+        `Available locales: ${[...available].sort().join(', ')}.`,
+    )
+  }
+
+  if (!available.has(fallback)) {
+    throw new Error(
+      `[vite-plugin-webext] Default locale "${fallback}" does not match any locale source file. ` +
+        `Available locales: ${[...available].sort().join(', ')}.`,
+    )
+  }
+
+  return manifest.default_locale === fallback ? manifest : { ...manifest, default_locale: fallback }
 }
 
 function resolveBrowserTarget(mode: string, defaultBrowser?: BrowserTarget): BrowserTarget {
@@ -420,10 +454,86 @@ function buildManifestOption(option: boolean | string | undefined): true | strin
   return option
 }
 
+const BUILDABLE_MANIFEST_EXTENSIONS = new Set([
+  '.js', '.mjs', '.cjs', '.jsx', '.ts', '.tsx', '.mts', '.cts', '.html', '.htm', '.css',
+])
+
+interface ManifestAssetContext {
+  error(message: string): never
+  warn(message: string): void
+  emitFile(file: { type: 'asset'; fileName: string; source: Uint8Array | string }): unknown
+}
+
+/**
+ * Copy manifest resources that are static files (icons, schemas, rule files)
+ * and report resources that should have been produced by the bundler.
+ */
+async function emitMissingManifestAssets(
+  context: ManifestAssetContext,
+  root: string,
+  publicDir: string,
+  missing: Set<string>,
+) {
+  for (const relativePath of missing) {
+    if (relativePath === 'manifest.json') {
+      context.warn('[vite-plugin-webext] Ignoring a manifest resource named "manifest.json"; that path is reserved.')
+      continue
+    }
+
+    const publicFile = await resolveAssetFile(publicDir, relativePath)
+    if (publicFile) {
+      await emitAssetFile(context, relativePath, publicFile)
+      continue
+    }
+
+    const extension = path.posix.extname(relativePath).toLowerCase()
+    if (BUILDABLE_MANIFEST_EXTENSIONS.has(extension)) {
+      context.error(
+        `[vite-plugin-webext] Could not resolve manifest resource "${relativePath}" in the build output. ` +
+          'Add it as an entry, import it from a bundled script, or move it to public/.',
+      )
+      continue
+    }
+
+    const rootFile = await resolveAssetFile(root, relativePath)
+    if (!rootFile) {
+      context.warn(
+        `[vite-plugin-webext] Manifest resource "${relativePath}" was not found in the build output or on disk.`,
+      )
+      continue
+    }
+    await emitAssetFile(context, relativePath, rootFile)
+  }
+}
+
+async function emitAssetFile(context: ManifestAssetContext, fileName: string, absolutePath: string) {
+  const content = await fs.readFile(absolutePath)
+  context.emitFile({
+    type: 'asset',
+    fileName,
+    source: new Uint8Array(content),
+  })
+}
+
+async function resolveAssetFile(directory: string, relativePath: string): Promise<string | null> {
+  if (!directory) return null
+  const absolutePath = path.resolve(directory, relativePath)
+  const relative = path.relative(directory, absolutePath)
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null
+
+  try {
+    const stat = await fs.stat(absolutePath)
+    return stat.isFile() ? absolutePath : null
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
 function getNativeMagicString(meta: unknown): MagicStringLike | null {
   if (!meta || typeof meta !== 'object') return null
   const candidate = (meta as { magicString?: Partial<MagicStringLike> }).magicString
-  return candidate && typeof candidate.overwrite === 'function' && typeof candidate.toString === 'function'
+  return candidate && typeof candidate.overwrite === 'function' && typeof candidate.slice === 'function' && typeof candidate.toString === 'function'
     ? candidate as MagicStringLike
     : null
 }
@@ -432,9 +542,63 @@ function withBrowserSubDir(outDir: string, browser: BrowserTarget): string {
   return path.basename(outDir) === browser ? outDir : path.join(outDir, browser)
 }
 
-async function createSourceZip(rootDirectory: string, outputPath: string) {
-  const entries = await collectZipEntries(rootDirectory, rootDirectory, shouldIncludeSourceEntry)
+async function createSourceZip(
+  rootDirectory: string,
+  outputPath: string,
+  excludedDirectories: string[] = [],
+) {
+  const absoluteOutput = path.resolve(outputPath)
+  const excludedRoots = excludedDirectories.map((directory) => path.resolve(directory))
+  const isExcludedAbsolute = (absolutePath: string) =>
+    excludedRoots.some((directory) =>
+      absolutePath === directory || absolutePath.startsWith(`${directory}${path.sep}`),
+    )
+
+  const gitFiles = await listGitSourceFiles(rootDirectory)
+  if (gitFiles) {
+    const entries: Array<{ name: string; data: Uint8Array<ArrayBuffer> }> = []
+    for (const file of gitFiles) {
+      const relativePath = normalizePath(file)
+      if (isExcludedSourcePath(relativePath)) continue
+      const absolutePath = path.resolve(rootDirectory, relativePath)
+      if (absolutePath === absoluteOutput || isExcludedAbsolute(absolutePath)) continue
+      const stat = await fs.lstat(absolutePath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null
+        throw error
+      })
+      if (!stat?.isFile()) continue
+      const content = await fs.readFile(absolutePath)
+      entries.push({
+        name: relativePath,
+        data: new Uint8Array(content.buffer, content.byteOffset, content.byteLength),
+      })
+    }
+    await writeZip(outputPath, entries)
+    return
+  }
+
+  const entries = await collectZipEntries(
+    rootDirectory,
+    rootDirectory,
+    (relativePath) =>
+      !isExcludedSourcePath(relativePath) &&
+      !isExcludedAbsolute(path.resolve(rootDirectory, relativePath)),
+  )
   await writeZip(outputPath, entries)
+}
+
+async function listGitSourceFiles(rootDirectory: string): Promise<string[] | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '.'],
+      { cwd: rootDirectory, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
+    )
+    return String(stdout).split('\0').filter(Boolean)
+  } catch {
+    // Not a Git repository (or Git is unavailable): fall back to a denylist.
+    return null
+  }
 }
 
 async function createDirectoryZip(directory: string, outputPath: string) {
@@ -478,8 +642,29 @@ async function writeZip(outputPath: string, entries: Array<{ name: string; data:
   await fs.writeFile(outputPath, Buffer.from(await zipWriter.close()))
 }
 
-function shouldIncludeSourceEntry(relativePath: string): boolean {
-  return !relativePath.split(path.sep).some((segment) =>
-    ['node_modules', 'dist', '.git', '.copilot'].includes(segment),
-  )
+const SOURCE_ZIP_EXCLUDED_SEGMENTS = new Set([
+  'node_modules', 'dist', 'out', 'coverage', '.git', '.hg', '.svn', '.copilot',
+  '.cache', '.turbo', '.next', '.nuxt', '.svelte-kit', '.vercel', '.netlify',
+  '.parcel-cache', '.vite', '.vitepress', '.idea', '.vscode',
+])
+
+const SOURCE_ZIP_EXCLUDED_NAMES = [
+  /^\.env(?:\..*)?$/,
+  /^\.npmrc$/,
+  /^\.netrc$/,
+  /^\.yarnrc(?:\..*)?$/,
+  /^\.git-credentials$/,
+  /^\.htpasswd$/,
+  /^id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?$/,
+  /\.(?:pem|key|p12|pfx|keystore)$/i,
+  /\.(?:zip|tgz|log)$/i,
+  /^\.DS_Store$/,
+]
+
+function isExcludedSourcePath(relativePath: string): boolean {
+  const normalized = normalizePath(relativePath)
+  const segments = normalized.split('/')
+  if (segments.some((segment) => SOURCE_ZIP_EXCLUDED_SEGMENTS.has(segment))) return true
+  const name = segments[segments.length - 1] ?? ''
+  return SOURCE_ZIP_EXCLUDED_NAMES.some((pattern) => pattern.test(name))
 }

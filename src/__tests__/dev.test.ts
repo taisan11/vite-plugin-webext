@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createServer, type ViteDevServer } from 'vite'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { webext } from '../index.ts'
 
 const directories: string[] = []
@@ -117,5 +117,34 @@ describe('Vite development server', () => {
     await fs.writeFile(path.join(root, 'src/background.ts'), 'console.log("after-close")')
     await new Promise((resolve) => setTimeout(resolve, 300))
     expect(await readBackground(outDir)).not.toContain('after-close')
+  }, 20_000)
+
+  it('reports watch build errors after the initial build', async () => {
+    const root = await fixture()
+    const server = await createServer({
+      configFile: false,
+      root,
+      mode: 'chrome',
+      logLevel: 'silent',
+      server: { port: 0 },
+      plugins: [[webext({
+        manifest: {
+          manifest_version: 3,
+          name: 'Dev error test',
+          version: '1.0.0',
+          background: { service_worker: 'src/background.ts', type: 'module' },
+        },
+      })]],
+    })
+    servers.push(server)
+    await server.listen()
+
+    const errorSpy = vi.spyOn(server.config.logger, 'error')
+    await fs.writeFile(path.join(root, 'src/background.ts'), 'export const broken =')
+
+    await expect.poll(
+      () => errorSpy.mock.calls.some((call) => String(call[0]).includes('[vite-plugin-webext] Watch build failed')),
+      { timeout: 10_000 },
+    ).toBe(true)
   }, 20_000)
 })

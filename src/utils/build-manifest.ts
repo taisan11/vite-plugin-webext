@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import type { Manifest, Rolldown } from 'vite'
 import type { BackgroundMV2, IconSet, WebExtensionManifest } from '../types/manifest.ts'
@@ -13,6 +13,12 @@ export function readBuildManifest(bundle: Rolldown.OutputBundle, fileName: strin
   return JSON.parse(source) as Manifest
 }
 
+export interface OutputPathResolver {
+  resolve(source: string): string
+  /** Manifest-relative paths that were not found in the build output. */
+  missing: Set<string>
+}
+
 /** Resolve paths from Vite's manifest without renaming any generated files. */
 export function createOutputPathResolver(
   manifest: Manifest,
@@ -20,11 +26,14 @@ export function createOutputPathResolver(
   automaticInputs: Record<string, string>,
   effectiveInputs: Record<string, string>,
   bundle: Rolldown.OutputBundle,
-) {
+  publicDir?: string | false,
+): OutputPathResolver {
   const outputs = new Map<string, string>()
+  const missing = new Set<string>()
   const realRoot = realpathSync.native(root)
   const sourceKey = (source: string) => {
-    const absolute = path.resolve(realRoot, source)
+    const normalized = path.isAbsolute(source) ? normalizePath(source) : normalizeManifestPath(source)
+    const absolute = path.resolve(realRoot, normalized)
     try {
       return normalizePath(realpathSync.native(absolute))
     } catch {
@@ -35,10 +44,13 @@ export function createOutputPathResolver(
     outputs.set(sourceKey(entry.src ?? key), entry.file)
   }
   // Vite's HTML manifest entries describe their JS entry chunk, not the HTML
-  // page. Resolve page paths from the emitted HTML asset's source metadata.
+  // page. Asset `originalFileNames` also cover HTML pages, CSS files and
+  // assets emitted from imports.
   for (const output of Object.values(bundle)) {
-    if (output.type !== 'asset' || !/\.html?$/i.test(output.fileName)) continue
-    for (const original of output.originalFileNames) outputs.set(sourceKey(original), output.fileName)
+    if (output.type !== 'asset') continue
+    for (const original of output.originalFileNames ?? []) {
+      outputs.set(sourceKey(original), output.fileName)
+    }
   }
   // A named user entry may override a manifest-derived entry. The extension
   // must reference that replacement, not a source which was never bundled.
@@ -47,10 +59,42 @@ export function createOutputPathResolver(
     const output = effectiveSource && outputs.get(sourceKey(effectiveSource))
     if (output) outputs.set(sourceKey(source), output)
   }
-  return (source: string): string => {
-    if (/^[A-Za-z][A-Za-z\d+.-]*:/.test(source) || source.startsWith('//')) return source
-    return outputs.get(sourceKey(source)) ?? source
+
+  const resolve = (source: string): string => {
+    if (isExternalPath(source) || isGlobPattern(source)) return source
+    const normalized = normalizeManifestPath(source)
+    const output = outputs.get(sourceKey(normalized))
+    if (output) return output
+    // Files copied from publicDir are emitted with their original path.
+    const bundled = bundle[normalized]
+    if (bundled) return bundled.fileName
+    // publicDir assets are copied outside the Rollup bundle.
+    if (publicDir) {
+      const publicFile = path.resolve(publicDir, normalized)
+      if (isInsideDirectory(publicDir, publicFile) && existsSync(publicFile)) return normalized
+    }
+    missing.add(normalized)
+    return normalized
   }
+
+  return { resolve, missing }
+}
+
+export function normalizeManifestPath(source: string): string {
+  return path.posix.normalize(normalizePath(source.trim()).replace(/^\/+/, ''))
+}
+
+export function isExternalPath(source: string): boolean {
+  return /^[A-Za-z][A-Za-z\d+.-]*:/.test(source) || source.startsWith('//')
+}
+
+export function isGlobPattern(source: string): boolean {
+  return /[*?[\]{}]/.test(source)
+}
+
+function isInsideDirectory(directory: string, absolutePath: string): boolean {
+  const relative = path.relative(directory, absolutePath)
+  return !!relative && !relative.startsWith('..') && !path.isAbsolute(relative)
 }
 
 /** Rewrite only manifest resource fields, never names, descriptions or permissions. */
@@ -108,6 +152,11 @@ export function resolveExtensionManifestPaths(
   }
   for (const ruleset of result.declarative_net_request?.rule_resources ?? []) ruleset.path = resolve(ruleset.path)
   if (result.user_scripts?.api_script) result.user_scripts.api_script = resolve(result.user_scripts.api_script)
+  if (result.storage?.managed_schema) result.storage.managed_schema = resolve(result.storage.managed_schema)
+  const favicon = result.chrome_settings_overrides?.search_provider?.favicon_url
+  if (favicon) {
+    result.chrome_settings_overrides!.search_provider!.favicon_url = resolve(favicon)
+  }
   for (const theme of [result.theme, result.dark_theme]) {
     for (const [name, value] of Object.entries(theme?.images ?? {})) {
       if (theme?.images && value) theme.images[name] = Array.isArray(value) ? value.map(resolve) : resolve(value)

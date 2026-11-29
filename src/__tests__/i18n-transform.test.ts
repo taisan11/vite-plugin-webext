@@ -201,3 +201,52 @@ describe('extractDefineLocaleMessageIds', () => {
     expect(ids).toEqual(new Set(['hello', 'world']))
   })
 })
+
+describe('default locale option', () => {
+  it('normalizes a configured default locale', () => {
+    expect(resolveI18nOptions({ defaultLocale: 'en-US' }).defaultLocale).toBe('en_US')
+    expect(resolveI18nOptions({ defaultLocale: '  ' }).defaultLocale).toBeUndefined()
+  })
+})
+
+describe('defineLocale parsing', () => {
+  it('supports quoted, computed and template literal keys', () => {
+    const source = `
+      defineLocale({
+        'quoted-key': 'Quoted',
+        ["computed-key"]: 'Computed',
+        [\`template-key\`]: 'Template',
+      })
+    `
+    expect(extractDefineLocaleMessageIds(source)).toEqual(
+      new Set(['quoted-key', 'computed-key', 'template-key']),
+    )
+  })
+
+  it('supports as const and satisfies wrappers', () => {
+    const source = `defineLocale({ title: 'Hello' } satisfies Record<string, string>)`
+    expect(extractDefineLocaleMessageIds(source)).toEqual(new Set(['title']))
+  })
+
+  it('extracts ids without evaluating message values', () => {
+    expect(extractDefineLocaleMessageIds(`defineLocale({ title: 'Hello ' + name })`)).toEqual(
+      new Set(['title']),
+    )
+  })
+
+  it('rejects spread properties', () => {
+    expect(() => extractDefineLocaleMessageIds(`defineLocale({ ...base, title: 'Hello' })`)).toThrow(
+      'Spread properties are not supported',
+    )
+  })
+
+  it('rejects non-object defineLocale arguments', () => {
+    expect(() => extractDefineLocaleMessageIds('defineLocale(messages)')).toThrow('object literal')
+  })
+
+  it('reports syntax errors with the filename', () => {
+    expect(() => extractDefineLocaleMessageIds('defineLocale({', 'src/locale/en.ts')).toThrow(
+      'src/locale/en.ts',
+    )
+  })
+})

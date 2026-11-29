@@ -137,6 +137,11 @@ webext({
 })
 ```
 
+When i18n is enabled, `manifest.default_locale` is required. A single locale is
+used automatically; with multiple locales, set `manifest.default_locale` or
+`i18n.defaultLocale`. Locale values must be static literals; spread properties
+and computed expressions are build errors.
+
 Create locale source files under `src/locale` by default.
 
 ```ts
@@ -165,6 +170,7 @@ webext({
   manifest,
   i18n: {
     localeDir: 'src/locales',
+    defaultLocale: 'en',
   },
 })
 ```

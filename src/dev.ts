@@ -36,11 +36,25 @@ export async function startDevBuild(
     throw new Error('[vite-plugin-webext] Expected a watch build in development mode.')
   }
 
+  let initialBuildSettled = false
   try {
     await new Promise<void>((resolve, reject) => {
       result.on('event', (event) => {
-        if (event.code === 'ERROR') reject(event.error)
-        if (event.code === 'END') resolve()
+        if (event.code === 'ERROR') {
+          if (initialBuildSettled) {
+            const error = event.error
+            const message = error instanceof Error ? error.stack ?? error.message : String(error)
+            server.config.logger.error(`[vite-plugin-webext] Watch build failed.\n${message}`)
+            return
+          }
+          initialBuildSettled = true
+          reject(event.error)
+          return
+        }
+        if (event.code === 'END' && !initialBuildSettled) {
+          initialBuildSettled = true
+          resolve()
+        }
       })
     })
   } catch (error) {

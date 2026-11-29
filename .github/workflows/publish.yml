@@ -27,6 +27,8 @@ jobs:
         with:
           node-version: '24'
           registry-url: https://registry.npmjs.org
+      - name: Ensure staged publishing support
+        run: npm install --global npm@^11.15.0
       - name: Check release version
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -37,4 +39,4 @@ jobs:
       - run: bun run test
       - run: bun run build
       - name: Publish
-        run: npm staged publish --provenance --access public
+        run: npm stage publish --provenance --access public

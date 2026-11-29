@@ -107,3 +107,5 @@ The generated files are:
 - `<browser>-zip.zip`
 
 Regular `chrome` and `firefox` builds do not create ZIP files. ZIP generation is controlled only by mode; there is no `zipArtifacts` option. No ZIP files are created with `build.write: false`.
+
+The source zip respects `.gitignore` and excludes build output, dependencies, and sensitive files (`.env*`, `.npmrc`, private keys, certificates).

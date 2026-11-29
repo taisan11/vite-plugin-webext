@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import path from 'node:path'
 import type { WebExtensionManifest } from '../types/manifest.ts'
 import { normalizePath } from './path.ts'
@@ -67,6 +68,9 @@ export function collectManifestInputs(
     if (overrides.history) addHtml('history', overrides.history)
   }
 
+  // User scripts API script (Firefox)
+  if (manifest.user_scripts?.api_script) addScript('user-script-api', manifest.user_scripts.api_script)
+
   // Sandbox pages
   if (manifest.sandbox?.pages) {
     manifest.sandbox.pages.forEach((page, index) => addHtml(`sandbox-${index}`, page))
@@ -76,6 +80,12 @@ export function collectManifestInputs(
   manifest.content_scripts?.forEach((contentScript, contentScriptIndex) => {
     contentScript.js?.forEach((script, scriptIndex) => {
       addScript(`content-${contentScriptIndex}-${scriptIndex}`, script)
+    })
+    contentScript.css?.forEach((stylesheet, stylesheetIndex) => {
+      // CSS served from publicDir is copied by Vite and must not be treated as
+      // a build input. Only files that exist inside the project are bundled.
+      if (!existsSync(resolveInputPath(stylesheet, rootDir))) return
+      addScript(`content-${contentScriptIndex}-css-${stylesheetIndex}`, stylesheet)
     })
   })
 

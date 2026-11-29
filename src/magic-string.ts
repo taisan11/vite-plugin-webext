@@ -4,6 +4,7 @@ export type MagicStringMap = ReturnType<MagicString['generateMap']>
 
 export interface MagicStringLike {
   overwrite(start: number, end: number, content: string): unknown
+  slice(start: number, end: number): string
   toString(): string
   generateMap?(options?: { hires?: boolean | 'boundary' }): MagicStringMap | unknown
 }

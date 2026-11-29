@@ -51,7 +51,7 @@ export function rewriteMessagingCalls(
     if (!operation) return
 
     const args = (Array.isArray(node.arguments) ? node.arguments : []) as AstNode[]
-    const replacement = renderMessagingReplacement(operation, args, code, apiNamespace)
+    const replacement = renderMessagingReplacement(operation, args, magic, apiNamespace)
     if (!replacement) return
 
     if (typeof node.start !== 'number' || typeof node.end !== 'number') return
@@ -143,7 +143,7 @@ function resolveMessagingOperation(
 function renderMessagingReplacement(
   operation: MessagingOperation,
   args: AstNode[],
-  code: string,
+  magic: MagicStringLike,
   apiNamespace: ApiNamespace,
 ): string | null {
   if (operation === 'runtime') {
@@ -152,11 +152,11 @@ function renderMessagingReplacement(
     if (!typeArg || !payloadArg) return null
     if (typeArg.type === 'SpreadElement' || payloadArg.type === 'SpreadElement') return null
 
-    const typeSource = sliceNode(code, typeArg)
-    const payloadSource = sliceNode(code, payloadArg)
+    const typeSource = sliceNode(magic, typeArg)
+    const payloadSource = sliceNode(magic, payloadArg)
     if (!typeSource || !payloadSource) return null
 
-    const optionsSource = args[2] ? sliceNode(code, args[2]) : ''
+    const optionsSource = args[2] ? sliceNode(magic, args[2]) : ''
     if (args[2] && !optionsSource) return null
 
     const messageObject = `{ type: ${typeSource}, payload: ${payloadSource} }`
@@ -173,12 +173,12 @@ function renderMessagingReplacement(
     return null
   }
 
-  const tabIdSource = sliceNode(code, tabIdArg)
-  const typeSource = sliceNode(code, typeArg)
-  const payloadSource = sliceNode(code, payloadArg)
+  const tabIdSource = sliceNode(magic, tabIdArg)
+  const typeSource = sliceNode(magic, typeArg)
+  const payloadSource = sliceNode(magic, payloadArg)
   if (!tabIdSource || !typeSource || !payloadSource) return null
 
-  const optionsSource = args[3] ? sliceNode(code, args[3]) : ''
+  const optionsSource = args[3] ? sliceNode(magic, args[3]) : ''
   if (args[3] && !optionsSource) return null
 
   const messageObject = `{ type: ${typeSource}, payload: ${payloadSource} }`
@@ -187,7 +187,7 @@ function renderMessagingReplacement(
     : `${apiNamespace}.tabs.sendMessage(${tabIdSource}, ${messageObject})`
 }
 
-function sliceNode(code: string, node: AstNode): string {
+function sliceNode(magic: MagicStringLike, node: AstNode): string {
   if (typeof node.start !== 'number' || typeof node.end !== 'number') return ''
-  return code.slice(node.start, node.end)
+  return magic.slice(node.start, node.end)
 }

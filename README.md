@@ -1,86 +1,38 @@
-# @taisan11/vite-plugin-webext
+# vite-plugin-webext
 
-Create a minimal WebExtension project in an empty directory:
+[![npm version](https://img.shields.io/npm/v/@taisan11/vite-plugin-webext)](https://npmjs.com/package/@taisan11/vite-plugin-webext)
+[![npm downloads](https://img.shields.io/npm/dm/@taisan11/vite-plugin-webext)](https://npmjs.com/package/@taisan11/vite-plugin-webext)
+[![License](https://img.shields.io/npm/l/@taisan11/vite-plugin-webext)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/taisan11/vite-plugin-webext)]
 
-```bash
-bunx @taisan11/vite-plugin-webext init .
-```
+`@taisan11/vite-plugin-webext` is a Vite plugin for building cross-browser WebExtensions.
+[日本語](README.ja.md) / English
 
-**A simple Vite plugin to easily create lightweight extensions.**
+## Features
+- 💡 Lightweight output using static transforms
+- 🔩 Simple plugin layer
+- 📦 Built-in ZIP output
+- ⚡️ Fast builds with Vite
+- 🧩 Complete TypeScript support
 
-Requires Vite `^8.3.4`. Every `webext()` call must provide `manifest`.
-The supported options are `manifest`, `defaultBrowser`, `staticTransform`,
-`unavailableApi`, `i18n`, and `unlistedScripts`.
-
-## Publishing (maintainers)
-
-`.github/workflows/publish.yml` publishes to npm when a `v*` tag is pushed.
-The tag must exactly match `v` + the version in `package.json`. The workflow
-installs dependencies with Bun's frozen lockfile, typechecks, tests, and builds
-before publishing with provenance.
-
-Before the first automated release, configure a GitHub Actions trusted publisher
-in the npm settings for `@taisan11/vite-plugin-webext`:
-
-- Owner: `taisan11`
-- Repository: `vite-plugin-webext`
-- Workflow filename: `publish.yml`
-- Environment: leave blank
-
-No `NPM_TOKEN` secret is required. Update `package.json` to a new, unpublished
-version, commit it, and push that commit and its matching tag:
+## Usage Guide
+### Installation
+To add the plugin to an existing project:
 
 ```bash
-git tag v<version>
-git push origin HEAD
-git push origin v<version>
+# Other package managers work too
+bun add @taisan11/vite-plugin-webext
 ```
 
-## Development with `vite`
+To create a new project:
 
 ```bash
-vite                  # uses webext({ defaultBrowser })
-vite --mode chrome
-vite --mode firefox
+bunx @taisan11/vite-plugin-webext init [dir]
 ```
 
-With `webext({ manifest })`, the dev server also runs a watch build. It waits for
-an initial build, then keeps a loadable extension in `dist/chrome/` or
-`dist/firefox/` up to date, including the manifest and public assets. Custom
-`build.outDir` is supported. Stopping the dev server stops the build watcher.
-
-Load this folder as an unpacked/temporary extension. After changes, reload the
-extension (and affected tabs for content scripts). Automatic extension reload
-and HMR inside the installed extension are not provided. HTML pages opened via
-the Vite server still use normal Vite HMR, but do not have extension API access.
-`vite build --watch` remains supported.
-
-## Browser target by `--mode`
-
-Use Vite mode to pick the browser:
-
-```bash
-vite build --mode chrome
-vite build --mode firefox
-```
-
-Browser modes take precedence over `defaultBrowser`.
-
-## Default browser without `--mode`
-
-You can set a fallback browser when build mode is not `chrome` / `firefox`:
-
-```ts
-webext({
-  manifest, // your required manifest object or factory
-  defaultBrowser: 'chrome',
-})
-```
-
-The old `browser` option has been removed.
-
-## Plugin usage
-
+If `[dir]` is omitted, the project is created in the current directory. Existing files are not overwritten.
+### Configuration
+Define the manifest, default browser, and other settings in the Vite plugin options.
 ```ts
 import { defineConfig } from 'vite'
 import { webext } from '@taisan11/vite-plugin-webext'
@@ -88,25 +40,130 @@ import { webext } from '@taisan11/vite-plugin-webext'
 export default defineConfig({
   plugins: [
     webext({
+      defaultBrowser: 'chrome',
       manifest: {
         manifest_version: 3,
         name: 'My Extension',
-        version: '1.2.3',
-        background: { service_worker: 'src/background.ts', type: 'module' },
+        version: '1.0.0',
+        background: {
+          service_worker: 'src/background.ts',
+          type: 'module',
+        },
+        action: {
+          default_popup: 'src/popup/index.html',
+        },
       },
     }),
   ],
 })
 ```
 
-`manifest` is required and can be:
+`manifest` is required. In addition to an object, you can specify a factory such as `(browser) => manifest`.
+As shown above, if you directly specify TypeScript files for required file names such as manifest entry points, they are bundled automatically.
+When using browser APIs for extensions, use `browser.*`.
+`browser.*` is statically transformed to `chrome.*` / `browser.*` according to the build target.
+#### Enabling types
+**This file is created automatically when you initialize with the CLI.**
+Create `src/env.d.ts` in your extension project and add the following:
 
-- `WebExtensionManifest`
-- `(browser) => WebExtensionManifest`
+```ts
+/// <reference types="@taisan11/vite-plugin-webext/types" />
+```
 
-## Injecting unlisted scripts
+This provides types for the global `browser.*` and `import.meta.env.BROWSER` / `IS_CHROME` / `IS_FIREFOX`.
+### Builds
+The Vite `--mode` option is used to determine the target environment for the build.
 
-Configure scripts that should be bundled as extension resources without adding them to `content_scripts`:
+|Mode|Description|
+|---|---|
+|chrome|Builds for Chrome|
+|firefox|Builds for Firefox|
+|chrome-zip|Builds for Chrome and generates distribution source ZIP and dist ZIP|
+|firefox-zip|Builds for Firefox and generates distribution source ZIP and dist ZIP|
+
+For modes other than `chrome` / `firefox` / `chrome-zip` / `firefox-zip`, `defaultBrowser` is used.
+By default, output is written to `dist/chrome/` / `dist/firefox/`. `chrome-zip` / `firefox-zip` also generate the following ZIPs:
+
+- `dist/<browser>-<version>-source.zip`
+- `dist/<browser>-<version>-dist.zip`
+- `dist/<browser>-zip.zip`
+### Detailed API Reference
+#### import.meta.*
+`import.meta.env` defines the following values depending on the build target.
+
+|Name|Type|Description|
+|---|---|---|
+|`BROWSER`|`'chrome' \| 'firefox'`|Target browser for the build|
+|`IS_CHROME`|`boolean`|`true` for Chrome builds|
+|`IS_FIREFOX`|`boolean`|`true` for Firefox builds|
+|`WEBEXT_UNLISTED_SCRIPT_PATHS`|`string \| Readonly<Record<string, string>>`|Output paths for unlisted scripts used by `injectScript` (internal to the plugin)|
+
+```ts
+if (import.meta.env.IS_CHROME) {
+  // Chrome-specific processing
+}
+```
+
+#### i18n
+Enable i18n with `i18n: true` or `i18n: { localeDir, defaultLocale }`.
+
+```ts
+webext({
+  manifest,
+  i18n: true,
+})
+```
+
+Exporting `defineLocale(...)` from `src/locale/[localeName].ts` generates `_locales/<locale>/messages.json` and the type declaration `src/locale/webext-i18n.d.ts`.
+
+```ts
+import { defineLocale } from '@taisan11/vite-plugin-webext/i18n'
+
+export default defineLocale({
+  appTitle: 'My Extension',
+  openSettings: 'Open Settings',
+})
+```
+
+Use `t(id)` in extension code.
+
+```ts
+import { t } from '@taisan11/vite-plugin-webext/i18n'
+
+const title = t('appTitle')
+```
+
+At build time, `t('appTitle')` is statically replaced with `browser.i18n.getMessage('appTitle')` (`chrome.i18n.getMessage` for Chrome). Locale values must be static literals; spread and computed expressions cause build errors.
+
+When i18n is enabled, `manifest.default_locale` is required. If there is only one locale, it is set automatically; with multiple locales, specify `manifest.default_locale` or `i18n.defaultLocale`.
+
+#### Messaging helpers
+Augment `WebextMessageMap` to define request/response types for each message name.
+
+```ts
+declare global {
+  interface WebextMessageMap {
+    getProfile: { request: { userId: string }; response: { name: string } }
+  }
+}
+```
+
+Typed helpers are available from `@taisan11/vite-plugin-webext/messaging`.
+
+```ts
+import { sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
+
+const profile = await sendMessage('getProfile', { userId: '42' })
+await sendMessageToTab(1, 'getProfile', { userId: '42' })
+```
+
+At build time, they are statically replaced with the following native APIs.
+
+- `sendMessage(type, payload, options?)` → `browser.runtime.sendMessage({ type, payload }, options?)`
+- `sendMessageToTab(tabId, type, payload, options?)` → `browser.tabs.sendMessage(tabId, { type, payload }, options?)`
+
+#### injectScript/unlistedScript
+Specifying a script name and source in `unlistedScripts` builds it as an extension resource without registering it in `content_scripts`.
 
 ```ts
 webext({
@@ -122,9 +179,7 @@ webext({
 })
 ```
 
-From a content script, call `injectScript('mainWorld')` to inject the generated file into the page's main world. Its actual filename (including any hash) is resolved from Vite's build manifest:
-
-The unlisted script itself can use `defineUnlistedScript`:
+Define the unlisted script itself with `defineUnlistedScript`.
 
 ```ts
 import { defineUnlistedScript } from '@taisan11/vite-plugin-webext/inject-script'
@@ -134,188 +189,54 @@ export default defineUnlistedScript(() => {
 })
 ```
 
+Calling `injectScript('mainWorld')` from a content script injects the generated file into the page's main world. The `.js` extension can be omitted.
+
 ```ts
 import { injectScript } from '@taisan11/vite-plugin-webext/inject-script'
 
 await injectScript('mainWorld')
+await injectScript('mainWorld', { keepInDom: true })
 ```
 
-The plugin automatically adds the configured scripts to `web_accessible_resources`.
-Use `unlistedScripts: { main: 'src/main-world.ts' }` even for a single script.
-Content scripts and unlisted scripts are bundled independently, without shared
-JS imports; HTML pages retain Vite's normal code splitting.
+`injectScript` automatically registers the target script in `web_accessible_resources`. The actual filename, including the hash, is resolved from Vite's build manifest. Even for a single script, use the object form `unlistedScripts: { main: 'src/main-world.ts' }`.
 
-## `build.rolldownOptions.input` example
+`keepInDom` keeps the script element in the DOM after loading. `modifyScript` can modify the script element before it is appended. Content scripts and unlisted scripts are bundled separately so that no shared JS imports remain.
 
-The plugin automatically collects bundle entry inputs from the `manifest` you pass (background service worker/scripts, popup, options, devtools, side panel, sidebar, Chrome URL overrides, sandbox pages). You normally do not need to configure `build.rolldownOptions.input` manually:
+## For Contributors
+### Development
+Clone the repository and install dependencies.
 
-```ts
-import { defineConfig } from 'vite'
-import { webext } from '@taisan11/vite-plugin-webext'
-
-export default defineConfig({
-  plugins: [
-    webext({
-      manifest: {
-        manifest_version: 3,
-        name: 'My Extension',
-        version: '1.0.0',
-        background: { service_worker: 'src/background.ts', type: 'module' },
-        action: { default_popup: 'src/popup/index.html' },
-        options_ui: { page: 'src/options/index.html' },
-      },
-    }),
-  ],
-})
+```bash
+bun install
 ```
 
-Extra inputs may be supplied through Vite's top-level `input` or
-`build.rolldownOptions.input`, as a string, array, or named object. Named user
-entries override automatic entries; `build.rolldownOptions.input` takes priority
-over top-level `input`. Strings and arrays add entries without replacing
-same-named automatic entries. All paths are resolved relative to Vite's root:
+Run type checking and tests.
 
-```ts
-import { defineConfig } from 'vite'
-import { resolve } from 'node:path'
-import { webext } from '@taisan11/vite-plugin-webext'
-
-export default defineConfig({
-  plugins: [webext({ manifest: (browser) => ({ manifest_version: 3, name: browser, version: '1.0.0' }) })],
-  build: {
-    rolldownOptions: {
-      input: {
-        content: resolve(__dirname, 'src/content/index.html'),
-      },
-    },
-  },
-})
+```bash
+bun run typecheck
+bun run test
 ```
 
-## Extension API namespaces
+Documentation can be viewed with VitePress.
 
-Write extension code with `browser.*` by default. The plugin rewrites API
-namespace references to the active browser target during the build:
-
-- Chrome builds use `chrome.*`.
-- Firefox builds use `browser.*`.
-- No runtime shim is injected.
-
-Namespace rewriting is enabled by default. Set `staticTransform: false` to keep
-the source namespace unchanged. This does not disable API validation or the i18n
-and messaging helper transforms; helpers always target the selected browser's
-native API. The old `injectGlobals` option has been removed.
-
-When running on Rolldown with `experimental.nativeMagicString: true`, the plugin automatically uses the native `meta.magicString` object when it is available and falls back to the JavaScript `magic-string` package otherwise.
-
-## TypeScript setup for `browser.*`
-
-Create `src/env.d.ts` in your extension project and add:
-
-```ts
-/// <reference types="@taisan11/vite-plugin-webext/types" />
+```bash
+bun run docs:dev
 ```
 
-This enables typings for the global `browser.*` API and `import.meta.env.BROWSER` / `IS_CHROME` / `IS_FIREFOX`.
+To watch-build the plugin itself:
 
-## i18n helper (`t(id)`)
-
-Enable i18n transform in plugin options:
-
-```ts
-webext({
-  manifest,
-  i18n: true,
-})
+```bash
+bun run build:watch
 ```
 
-Export `defineLocale(...)` from `src/locale/[localeName].ts` to register message ids:
+### Building
+Generate JS and type declarations with `tsdown`.
 
-```ts
-import { defineLocale } from '@taisan11/vite-plugin-webext/i18n'
-
-export default defineLocale({
-  appTitle: 'My Extension',
-  openSettings: 'Open Settings',
-  notificationContent: {
-    message: 'You clicked $URL$.',
-    description: 'Tells the user which link they clicked.',
-    placeholders: {
-      url: {
-        content: '$1',
-        example: 'https://developer.mozilla.org',
-      },
-    },
-  },
-})
+```bash
+bun run build
 ```
 
-Use `t(id)` in extension code:
+Artifacts are output to `dist/`. The `build` script runs `tsdown --dts`.
 
-```ts
-import { t } from '@taisan11/vite-plugin-webext/i18n'
-
-const title = t('appTitle')
-```
-
-At build time, `t('appTitle')` is statically rewritten to `browser.i18n.getMessage('appTitle')`, and message id types are derived from `src/locale/*.ts`.
-Nested keys such as `notificationContent.message` are not collected as message ids; only top-level ids like `notificationContent` are collected.
-`src/locale/webext-i18n.d.ts` is generated in dev and production builds and refreshed
-on locale changes. An unchanged declaration is not rewritten.
-
-## messaging helpers (`sendMessage`, `sendMessageToTab`)
-
-You can define request/response contracts by augmenting `WebextMessageMap`:
-
-```ts
-declare global {
-  interface WebextMessageMap {
-    getProfile: { request: { userId: string }; response: { name: string } }
-  }
-}
-```
-
-Use typed helpers from `@taisan11/vite-plugin-webext/messaging`:
-
-```ts
-import { sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
-
-const profile = await sendMessage('getProfile', { userId: '42' })
-await sendMessageToTab(1, 'getProfile', { userId: '42' })
-```
-
-At build time, helper calls are statically rewritten to native APIs:
-
-- `sendMessage(type, payload, options?)` → `browser.runtime.sendMessage({ type, payload }, options?)`
-- `sendMessageToTab(tabId, type, payload, options?)` → `browser.tabs.sendMessage(tabId, { type, payload }, options?)`
-
-## Output layout
-
-Build output is placed under:
-
-- `dist/chrome/`
-- `dist/firefox/`
-
-Vite's build manifest is always generated (default `.vite/manifest.json`). A
-custom `build.manifest` filename is supported, except `manifest.json`, which is
-reserved for the extension manifest. Output filenames are never rewritten:
-script/resource paths are resolved from the Vite manifest and HTML page paths
-from emitted HTML assets.
-
-## Zip artifacts
-
-When building with `--mode chrome-zip` or `--mode firefox-zip`, the plugin creates:
-
-- `dist/<browser>-<version>-source.zip`
-- `dist/<browser>-<version>-dist.zip`
-- `dist/<browser>-zip.zip`
-
-Example for chrome mode:
-
-- `dist/chrome-1.2.3-source.zip`
-- `dist/chrome-1.2.3-dist.zip`
-- `dist/chrome-zip.zip`
-
-ZIP generation is controlled only by mode; there is no `zipArtifacts` option.
-Regular `--mode chrome` / `--mode firefox` builds do not generate ZIP files.
-ZIP artifacts are skipped when `build.write: false` or the output directory is missing.
+## License
+MIT

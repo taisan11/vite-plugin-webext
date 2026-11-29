@@ -13,7 +13,9 @@ declare global {
 }
 
 type KnownLocaleMessageId = keyof WebextI18nMessageIdMap & string
-export type LocaleMessageId = KnownLocaleMessageId | string
+export type LocaleMessageId = [KnownLocaleMessageId] extends [never]
+  ? string
+  : KnownLocaleMessageId
 
 interface BrowserI18nNamespace {
   getMessage(messageName: string, substitutions?: string | string[]): string

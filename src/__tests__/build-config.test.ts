@@ -2,6 +2,7 @@ import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import vm from 'node:vm'
+import { Uint8ArrayReader, ZipReader } from '@zip.js/zip.js'
 import { build, resolveConfig, type InlineConfig, type Rolldown } from 'vite'
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest'
 import { webext, type WebExtOptions } from '../index.ts'
@@ -41,16 +42,31 @@ async function config(extra: InlineConfig = {}, options: Partial<WebExtOptions> 
   }, 'build')
 }
 
-async function compile(root: string, extra: InlineConfig = {}, options: Partial<WebExtOptions> = {}) {
+async function compile(
+  root: string,
+  extra: InlineConfig = {},
+  options: Partial<WebExtOptions> = {},
+  sourceManifest?: WebExtensionManifest,
+) {
   const result = await build({
     configFile: false, root, mode: 'chrome', logLevel: 'silent', ...extra,
-    plugins: [webext({ manifest: manifest(), ...options }), ...(extra.plugins ?? [])],
+    plugins: [webext({ ...options, manifest: sourceManifest ?? options.manifest ?? manifest() }), ...(extra.plugins ?? [])],
     build: { write: false, minify: false, ...extra.build },
   })
   if ('on' in result || Array.isArray(result)) throw new Error('Expected a single build result')
   const assets = new Map(result.output.filter((output) => output.type === 'asset').map((asset) => [asset.fileName, String(asset.source)]))
   const chunks = new Map(result.output.filter((output): output is Rolldown.OutputChunk => output.type === 'chunk').map((chunk) => [chunk.fileName, chunk]))
   return { assets, chunks, manifest: JSON.parse(assets.get('manifest.json')!), viteManifest: JSON.parse(assets.get('.vite/manifest.json') ?? '{}') }
+}
+
+async function zipEntryNames(filePath: string): Promise<string[]> {
+  const reader = new ZipReader(new Uint8ArrayReader(new Uint8Array(await fs.readFile(filePath))))
+  try {
+    const entries = await reader.getEntries()
+    return entries.map((entry) => entry.filename)
+  } finally {
+    await reader.close()
+  }
 }
 
 describe('configuration API', () => {
@@ -242,11 +258,165 @@ describe('actual build output', () => {
     await expect(fs.readFile(path.join(root, 'src/locale/webext-i18n.d.ts'), 'utf8')).resolves.toContain('title')
   })
 
+  it('composes namespace, i18n and messaging rewrites without losing inner edits', async () => {
+    const root = await fixture()
+    await fs.mkdir(path.join(root, 'src/locale'))
+    await fs.writeFile(path.join(root, 'src/locale/en.ts'), 'export default defineLocale({ title: "Hello" })')
+    await fs.writeFile(path.join(root, 'src/background.ts'), `
+      import { t } from '@taisan11/vite-plugin-webext/i18n'
+      import { sendMessage } from '@taisan11/vite-plugin-webext/messaging'
+      sendMessage('test', { title: t('title'), id: browser.runtime.id })
+    `)
+    const result = await compile(root, {
+      resolve: { alias: {
+        '@taisan11/vite-plugin-webext/i18n': path.resolve('src/i18n/index.ts'),
+        '@taisan11/vite-plugin-webext/messaging': path.resolve('src/messaging/index.ts'),
+      } },
+    }, { i18n: true })
+    const code = result.chunks.get(result.manifest.background.service_worker)!.code
+    expect(code).toContain('chrome.runtime.sendMessage')
+    expect(code).toContain('chrome.i18n.getMessage("title")')
+    expect(code).toContain('chrome.runtime.id')
+  })
+
   it('validates unavailable APIs independently of namespace rewriting', async () => {
     const root = await fixture()
     await fs.writeFile(path.join(root, 'src/background.ts'), 'browser.theme.reset()')
     await expect(compile(root, {}, { staticTransform: false })).rejects.toThrow('not available')
     const result = await compile(root, {}, { staticTransform: false, unavailableApi: 'ignore' })
     expect(result.chunks.get(result.manifest.background.service_worker)!.code).toContain('browser.theme.reset')
+  })
+
+  it('rewrites bare namespace references in real builds', async () => {
+    const root = await fixture()
+    await fs.writeFile(
+      path.join(root, 'src/background.ts'),
+      'const api = browser\nconst { runtime } = browser\nconsole.log(api.runtime.id, runtime.id)',
+    )
+    const result = await compile(root)
+    const code = result.chunks.get(result.manifest.background.service_worker)!.code
+    expect(code).toMatch(/api = chrome/)
+    expect(code).toMatch(/\{ runtime \} = chrome/)
+  })
+
+  it('sets default_locale for a single locale and requires an explicit choice for multiple locales', async () => {
+    const root = await fixture()
+    await fs.mkdir(path.join(root, 'src/locale'))
+    await fs.writeFile(path.join(root, 'src/locale/en.ts'), 'export default defineLocale({ title: "Hello" })')
+
+    const single = await compile(root, {}, { i18n: true })
+    expect(single.manifest.default_locale).toBe('en')
+
+    await fs.writeFile(path.join(root, 'src/locale/ja.ts'), 'export default defineLocale({ title: "こんにちは" })')
+    await expect(compile(root, {}, { i18n: true })).rejects.toThrow('no default locale is configured')
+
+    const configured = await compile(root, {}, { i18n: { defaultLocale: 'ja' } })
+    expect(configured.manifest.default_locale).toBe('ja')
+  })
+
+  it('rejects locale values that are not static literals', async () => {
+    const root = await fixture()
+    await fs.mkdir(path.join(root, 'src/locale'))
+    await fs.writeFile(
+      path.join(root, 'src/locale/en.ts'),
+      'const suffix = "!"; export default defineLocale({ title: "Hello" + suffix })',
+    )
+    await expect(compile(root, {}, { i18n: true })).rejects.toThrow('must be static literals')
+  })
+
+  it('rejects a default locale without a matching locale source', async () => {
+    const root = await fixture()
+    await fs.mkdir(path.join(root, 'src/locale'))
+    await fs.writeFile(path.join(root, 'src/locale/en.ts'), 'export default defineLocale({ title: "Hello" })')
+    await expect(compile(root, {}, { i18n: { defaultLocale: 'fr' } })).rejects.toThrow(
+      'does not match any locale source file',
+    )
+  })
+
+  it('builds content script CSS and copies static manifest resources', async () => {
+    const root = await fixture()
+    await fs.writeFile(path.join(root, 'src/content.css'), 'body { color: red }')
+    await fs.writeFile(path.join(root, 'src/icon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+    await fs.writeFile(path.join(root, 'src/favicon.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+    await fs.writeFile(path.join(root, 'schema.json'), '{"type":"object"}')
+
+    const result = await compile(root, {}, {}, manifest({
+      icons: { '16': 'src/icon.svg' },
+      content_scripts: [{
+        matches: ['<all_urls>'],
+        js: ['src/content.ts'],
+        css: ['src/content.css'],
+      }],
+      storage: { managed_schema: 'schema.json' },
+      chrome_settings_overrides: {
+        search_provider: {
+          name: 'Test',
+          keyword: 'test',
+          search_url: 'https://example.com/?q={searchTerms}',
+          favicon_url: 'src/favicon.svg',
+        },
+      },
+    }))
+
+    const stylesheet = result.manifest.content_scripts[0].css[0]
+    expect(stylesheet).not.toBe('src/content.css')
+    expect(result.assets.has(stylesheet)).toBe(true)
+    expect(result.manifest.icons['16']).toBe('src/icon.svg')
+    expect(result.assets.has('src/icon.svg')).toBe(true)
+    expect(result.manifest.storage.managed_schema).toBe('schema.json')
+    expect(result.assets.has('schema.json')).toBe(true)
+    expect(result.manifest.chrome_settings_overrides.search_provider.favicon_url).toBe('src/favicon.svg')
+    expect(result.assets.has('src/favicon.svg')).toBe(true)
+  })
+
+  it('keeps content script CSS that lives in publicDir', async () => {
+    const root = await fixture()
+    await fs.mkdir(path.join(root, 'public'))
+    await fs.writeFile(path.join(root, 'public/styles.css'), 'body { color: blue }')
+
+    const result = await compile(root, { build: { copyPublicDir: false } }, {}, manifest({
+      content_scripts: [{
+        matches: ['<all_urls>'],
+        js: ['src/content.ts'],
+        css: ['styles.css'],
+      }],
+    }))
+
+    expect(result.manifest.content_scripts[0].css).toEqual(['styles.css'])
+    expect(result.assets.has('styles.css')).toBe(true)
+  })
+
+  it('fails when a manifest resource should have been bundled but is missing', async () => {
+    const root = await fixture()
+    await expect(compile(root, {}, {}, manifest({
+      content_scripts: [{
+        matches: ['<all_urls>'],
+        js: ['src/content.ts'],
+        css: ['src/missing.css'],
+      }],
+    }))).rejects.toThrow('Could not resolve manifest resource "src/missing.css"')
+  })
+
+  it('excludes ignored and sensitive files from the source zip', async () => {
+    const root = await fixture()
+    await fs.writeFile(path.join(root, '.env'), 'SECRET=1')
+    await fs.writeFile(path.join(root, '.npmrc'), '//registry/:_authToken=secret')
+    await fs.writeFile(path.join(root, 'secret.pem'), 'private')
+    await fs.writeFile(path.join(root, 'keep.txt'), 'keep')
+    await fs.mkdir(path.join(root, 'node_modules/pkg'), { recursive: true })
+    await fs.writeFile(path.join(root, 'node_modules/pkg/index.js'), 'module.exports = 1')
+    await fs.mkdir(path.join(root, 'coverage'), { recursive: true })
+    await fs.writeFile(path.join(root, 'coverage/report.html'), '<html></html>')
+
+    await compile(root, { mode: 'chrome-zip', build: { write: true } })
+    const entries = await zipEntryNames(path.join(root, 'dist/chrome-1.0.0-source.zip'))
+
+    expect(entries).toContain('src/background.ts')
+    expect(entries).toContain('keep.txt')
+    expect(entries).not.toContain('.env')
+    expect(entries).not.toContain('.npmrc')
+    expect(entries).not.toContain('secret.pem')
+    expect(entries.some((entry) => entry.startsWith('node_modules/'))).toBe(false)
+    expect(entries.some((entry) => entry.startsWith('coverage/'))).toBe(false)
   })
 })

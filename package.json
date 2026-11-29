@@ -1,11 +1,16 @@
 {
   "name": "@taisan11/vite-plugin-webext",
-  "version": "0.6.5",
+  "version": "0.7.0",
   "description": "Vite plugin for cross-browser web extension builds",
   "module": "./dist/index.mjs",
   "main": "./dist/index.mjs",
   "types": "./dist/index.d.mts",
   "type": "module",
+  "license": "MIT",
+  "sideEffects": false,
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
   "private": false,
   "packageManager": "bun@1.4.3",
   "repository": {

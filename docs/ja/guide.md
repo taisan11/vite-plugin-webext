@@ -107,3 +107,5 @@ vite build --mode firefox-zip
 - `<browser>-zip.zip`
 
 通常の `chrome` / `firefox` build では ZIP は生成しません。切り替えは mode のみで行い、`zipArtifacts` オプションは廃止しました。`build.write: false` の場合も ZIP を生成しません。
+
+source zip は `.gitignore` を尊重し、ビルド成果物・依存関係・`.env*`、`.npmrc`、秘密鍵、証明書などの機密ファイルを除外します。
