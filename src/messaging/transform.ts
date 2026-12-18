@@ -13,7 +13,7 @@ const MESSAGING_IMPORT_SOURCES = new Set([
   '@taisan11/vite-plugin-webext/src/messaging',
 ])
 
-type MessagingOperation = 'runtime' | 'tabs'
+type MessagingOperation = 'runtime' | 'tabs' | 'onMessage'
 
 interface RewriteMessagingResult {
   count: number
@@ -93,6 +93,10 @@ function collectImportedMessagingCallTargets(ast: AstNode): {
         }
         if (imported?.name === 'sendMessageToTab') {
           direct.set(local.name, 'tabs')
+          continue
+        }
+        if (imported?.name === 'onMessage') {
+          direct.set(local.name, 'onMessage')
         }
       }
       if (specifier.type === 'ImportNamespaceSpecifier') {
@@ -135,6 +139,7 @@ function resolveMessagingOperation(
 
     if (property.name === 'sendMessage') return 'runtime'
     if (property.name === 'sendMessageToTab') return 'tabs'
+    if (property.name === 'onMessage') return 'onMessage'
   }
 
   return null
@@ -146,6 +151,19 @@ function renderMessagingReplacement(
   magic: MagicStringLike,
   apiNamespace: ApiNamespace,
 ): string | null {
+  if (operation === 'onMessage') {
+    const typeArg = args[0]
+    const handlerArg = args[1]
+    if (!typeArg || !handlerArg) return null
+    if (typeArg.type === 'SpreadElement' || handlerArg.type === 'SpreadElement') return null
+
+    const typeSource = sliceNode(magic, typeArg)
+    const handlerSource = sliceNode(magic, handlerArg)
+    if (!typeSource || !handlerSource) return null
+
+    return renderOnMessage(typeSource, handlerSource, apiNamespace)
+  }
+
   if (operation === 'runtime') {
     const typeArg = args[0]
     const payloadArg = args[1]
@@ -185,6 +203,36 @@ function renderMessagingReplacement(
   return optionsSource
     ? `${apiNamespace}.tabs.sendMessage(${tabIdSource}, ${messageObject}, ${optionsSource})`
     : `${apiNamespace}.tabs.sendMessage(${tabIdSource}, ${messageObject})`
+}
+
+function renderOnMessage(
+  typeSource: string,
+  handlerSource: string,
+  apiNamespace: ApiNamespace,
+): string {
+  return `((type, handler) => {
+  const listener = (message, sender, sendResponse) => {
+    if (!message || typeof message !== 'object' || message.type !== type) return
+    let result
+    try {
+      result = handler(message.payload, sender)
+    } catch (error) {
+      console.error('[vite-plugin-webext] Message handler failed:', error)
+      sendResponse(undefined)
+      return
+    }
+    if (result && (typeof result === 'object' || typeof result === 'function') && typeof result.then === 'function') {
+      result.then(sendResponse, (error) => {
+        console.error('[vite-plugin-webext] Message handler failed:', error)
+        sendResponse(undefined)
+      })
+      return true
+    }
+    sendResponse(result)
+  }
+  ${apiNamespace}.runtime.onMessage.addListener(listener)
+  return () => ${apiNamespace}.runtime.onMessage.removeListener(listener)
+})(${typeSource}, ${handlerSource})`
 }
 
 function sliceNode(magic: MagicStringLike, node: AstNode): string {

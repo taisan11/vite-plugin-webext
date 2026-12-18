@@ -60,6 +60,27 @@ export default defineConfig({
 
 `manifest` は必須です。オブジェクトのほか、`(browser) => manifest` のファクトリも指定できます。
 上記のように、manifestのentry pointなどで必要なファイル名は、TypeScriptのファイルを直接指定すれば自動でバンドルされます。
+
+ブラウザ別のmanifestフィールドは型付きの`chrome` / `firefox`ブロックで指定できます。対象ブラウザに一致するブロックだけが共有manifestへdeep mergeされ、出力manifestからは`chrome` / `firefox`キーが取り除かれます。上書きブロック内の配列はベースの配列を置き換えます。
+```ts
+webext({
+  manifest: {
+    manifest_version: 3,
+    name: 'My Extension',
+    version: '1.0.0',
+    action: { default_popup: 'src/popup/index.html' },
+    chrome: {
+      minimum_chrome_version: '120',
+    },
+    firefox: {
+      browser_specific_settings: {
+        gecko: { id: 'my-extension@example.com', strict_min_version: '128.0' },
+      },
+    },
+  },
+})
+```
+別ファイルでmanifestを型付けしたい場合は、`ChromeManifest` / `FirefoxManifest`型と`defineManifest()`ヘルパーを利用できます。
 各種拡張機能用のブラウザAPIを用いる場合は`browser.*`を使用してください。
 ビルド対象に合わせて`browser.*`を`chrome.*` / `browser.*`に静的に変換します。
 #### 型を有効化する方法
@@ -78,15 +99,14 @@ export default defineConfig({
 |---|---|
 |chrome|Chrome向けにビルドします|
 |firefox|Firefox向けにビルドします|
-|chrome-zip|Chrome向けにビルドし、配布用のsource zipとdist zipを生成します|
-|firefox-zip|Firefox向けにビルドし、配布用のsource zipとdist zipを生成します|
+|chrome-zip|Chrome向けにビルドし、配布用のsource zipと`chrome.zip`を生成します|
+|firefox-zip|Firefox向けにビルドし、配布用のsource zipと`firefox.zip`を生成します|
 
 `chrome` / `firefox` / `chrome-zip` / `firefox-zip` 以外のmodeでは`defaultBrowser`が使われます。
 出力先はデフォルトで`dist/chrome/` / `dist/firefox/`です。`chrome-zip` / `firefox-zip`では次のZIPも生成されます。
 
 - `dist/<browser>-<version>-source.zip`
-- `dist/<browser>-<version>-dist.zip`
-- `dist/<browser>-zip.zip`
+- `dist/<browser>.zip`（ビルド済み拡張機能ディレクトリ）
 ### 詳細API解説
 #### import.meta.*
 `import.meta.env`にはビルド対象に応じて次の値が定義されます。
@@ -151,16 +171,22 @@ declare global {
 `@taisan11/vite-plugin-webext/messaging`から型付きヘルパーを利用できます。
 
 ```ts
-import { sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
+import { onMessage, sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
 
 const profile = await sendMessage('getProfile', { userId: '42' })
 await sendMessageToTab(1, 'getProfile', { userId: '42' })
+
+const removeListener = onMessage('getProfile', async ({ userId }, sender) => {
+  return { name: userId }
+})
+// ハンドラを解除する場合は removeListener() を呼びます。
 ```
 
 ビルド時に次のネイティブAPIへ静的に置換されます。
 
 - `sendMessage(type, payload, options?)` → `browser.runtime.sendMessage({ type, payload }, options?)`
 - `sendMessageToTab(tabId, type, payload, options?)` → `browser.tabs.sendMessage(tabId, { type, payload }, options?)`
+- `onMessage(type, handler)` → `type`が一致するメッセージを`handler(payload, sender)`へ振り分ける`runtime.onMessage`リスナー登録と解除関数を返すコード。戻り値またはPromiseの解決値はレスポンスとして送信され、`sender`もそのまま渡されます。
 
 #### injectScript/unlistedScript
 `unlistedScripts`にスクリプト名とソースを指定すると、`content_scripts`には登録せず、拡張機能のリソースとしてビルドできます。

@@ -5,8 +5,14 @@ import vm from 'node:vm'
 import { Uint8ArrayReader, ZipReader } from '@zip.js/zip.js'
 import { build, resolveConfig, type InlineConfig, type Rolldown } from 'vite'
 import { afterEach, describe, expect, expectTypeOf, it } from 'vitest'
-import { webext, type WebExtOptions } from '../index.ts'
-import type { WebExtensionManifest } from '../types/manifest.ts'
+import { webext, type ManifestFactory, type WebExtOptions } from '../index.ts'
+import type {
+  ChromeManifest,
+  FirefoxManifest,
+  ManifestConfig,
+  ManifestOverride,
+  WebExtensionManifest,
+} from '../types/manifest.ts'
 
 const directories: string[] = []
 afterEach(async () => {
@@ -46,7 +52,7 @@ async function compile(
   root: string,
   extra: InlineConfig = {},
   options: Partial<WebExtOptions> = {},
-  sourceManifest?: WebExtensionManifest,
+  sourceManifest?: ManifestConfig | ManifestFactory,
 ) {
   const result = await build({
     configFile: false, root, mode: 'chrome', logLevel: 'silent', ...extra,
@@ -214,9 +220,143 @@ describe('actual build output', () => {
     await compile(root, { mode: 'chrome', build: { write: true } })
     expect(await fs.readdir(path.join(root, 'dist'))).toEqual(['chrome'])
     await compile(root, { mode: 'chrome-zip', build: { write: true } })
-    expect(await fs.readdir(path.join(root, 'dist'))).toEqual(expect.arrayContaining([
-      'chrome-1.0.0-source.zip', 'chrome-1.0.0-dist.zip', 'chrome-zip.zip',
-    ]))
+    const files = await fs.readdir(path.join(root, 'dist'))
+    expect(files).toEqual(expect.arrayContaining(['chrome-1.0.0-source.zip', 'chrome.zip']))
+    expect(files).not.toContain('chrome-1.0.0-dist.zip')
+    expect(files).not.toContain('chrome-zip.zip')
+  })
+
+  it('supports typed browser-specific manifest blocks', () => {
+    const config: ManifestConfig = {
+      manifest_version: 3,
+      name: 'Browser manifest',
+      version: '1.0.0',
+      chrome: {
+        minimum_chrome_version: '120',
+        side_panel: { default_path: 'src/side.html' },
+      },
+      firefox: {
+        browser_specific_settings: { gecko: { id: 'ext@example.com' } },
+        sidebar_action: { default_panel: 'src/sidebar.html' },
+      },
+    }
+    const invalid: ManifestConfig = {
+      manifest_version: 3,
+      name: 'Invalid',
+      version: '1.0.0',
+      chrome: {
+        // @ts-expect-error Firefox-only key must not be allowed in the chrome block
+        browser_specific_settings: { gecko: { id: 'ext@example.com' } },
+      },
+      firefox: {
+        // @ts-expect-error Chrome-only key must not be allowed in the firefox block
+        minimum_chrome_version: '120',
+      },
+    }
+    expectTypeOf<ChromeManifest['side_panel']>().not.toBeNever()
+    expectTypeOf<FirefoxManifest['browser_specific_settings']>().not.toBeNever()
+    expectTypeOf<ManifestConfig['chrome']>().toMatchTypeOf<ManifestOverride<ChromeManifest> | undefined>()
+    expect(config.manifest_version).toBe(3)
+    expect(invalid.manifest_version).toBe(3)
+  })
+
+  it('merges browser-specific manifest overrides into only the target output', async () => {
+    const root = await fixture()
+    const sourceManifest: ManifestConfig = {
+      manifest_version: 3,
+      name: 'Browser manifest',
+      version: '1.0.0',
+      background: { service_worker: 'src/background.ts', type: 'module' },
+      action: { default_popup: 'src/popup.html', default_title: 'Shared' },
+      permissions: ['storage'],
+      chrome: {
+        minimum_chrome_version: '120',
+        action: { default_title: 'Chrome title' },
+        permissions: ['storage', 'tabs'],
+      },
+      firefox: {
+        browser_specific_settings: { gecko: { id: 'ext@example.com', strict_min_version: '128.0' } },
+        action: { default_title: 'Firefox title' },
+      },
+    }
+
+    const chrome = await compile(root, { mode: 'chrome' }, {}, sourceManifest)
+    expect(chrome.manifest.name).toBe('Browser manifest')
+    expect(chrome.manifest.action.default_title).toBe('Chrome title')
+    expect(chrome.manifest.action.default_popup).toBeTruthy()
+    expect(chrome.manifest.minimum_chrome_version).toBe('120')
+    expect(chrome.manifest.permissions).toEqual(['storage', 'tabs'])
+    expect(chrome.manifest.browser_specific_settings).toBeUndefined()
+    expect(chrome.manifest.chrome).toBeUndefined()
+    expect(chrome.manifest.firefox).toBeUndefined()
+
+    const firefox = await compile(root, { mode: 'firefox' }, {}, sourceManifest)
+    expect(firefox.manifest.action.default_title).toBe('Firefox title')
+    expect(firefox.manifest.browser_specific_settings).toEqual({
+      gecko: { id: 'ext@example.com', strict_min_version: '128.0' },
+    })
+    expect(firefox.manifest.minimum_chrome_version).toBeUndefined()
+    expect(firefox.manifest.permissions).toEqual(['storage'])
+    expect(firefox.manifest.chrome).toBeUndefined()
+    expect(firefox.manifest.firefox).toBeUndefined()
+    expect(sourceManifest.chrome?.minimum_chrome_version).toBe('120')
+    expect(sourceManifest.firefox?.browser_specific_settings?.gecko?.id).toBe('ext@example.com')
+  })
+
+  it('applies manifest overrides returned by a manifest factory', async () => {
+    const root = await fixture()
+    const factory: ManifestFactory = (browser) => ({
+      manifest_version: 3,
+      name: `Factory ${browser}`,
+      version: '1.0.0',
+      background: { service_worker: 'src/background.ts', type: 'module' },
+      chrome: { minimum_chrome_version: '121' },
+      firefox: { browser_specific_settings: { gecko: { id: 'factory@example.com' } } },
+    })
+    const chrome = await compile(root, { mode: 'chrome' }, {}, factory)
+    expect(chrome.manifest.name).toBe('Factory chrome')
+    expect(chrome.manifest.minimum_chrome_version).toBe('121')
+    const firefox = await compile(root, { mode: 'firefox' }, {}, factory)
+    expect(firefox.manifest.name).toBe('Factory firefox')
+    expect(firefox.manifest.browser_specific_settings).toEqual({
+      gecko: { id: 'factory@example.com' },
+    })
+  })
+
+  it('statically registers typed onMessage handlers and preserves request/response behavior', async () => {
+    const root = await fixture()
+    await fs.writeFile(path.join(root, 'src/background.ts'), `
+      import { onMessage } from '@taisan11/vite-plugin-webext/messaging'
+      onMessage('double', async (payload: { value: number }, sender) => {
+        return { value: payload.value * 2, hasSender: !!sender }
+      })
+    `)
+    const result = await compile(root, {
+      resolve: { alias: { '@taisan11/vite-plugin-webext/messaging': path.resolve('src/messaging/index.ts') } },
+    })
+    const code = result.chunks.get(result.manifest.background.service_worker)!.code
+    expect(code).toContain('chrome.runtime.onMessage.addListener')
+    expect(code).toContain('removeListener')
+
+    let listener: ((message: unknown, sender: unknown, sendResponse: (value?: unknown) => void) => unknown) | undefined
+    vm.runInNewContext(code, {
+      chrome: {
+        runtime: {
+          onMessage: {
+            addListener(value: typeof listener) { listener = value },
+            removeListener() {},
+          },
+        },
+      },
+      console: { error: console.error },
+    })
+    expect(listener).toBeTypeOf('function')
+    expect(listener!({ type: 'other', payload: {} }, {}, () => {})).toBeUndefined()
+    const response = await new Promise((resolve) => {
+      const keepOpen = listener!({ type: 'double', payload: { value: 21 } }, { id: 'sender' }, resolve)
+      expect(keepOpen).toBe(true)
+    })
+    expect(response).toEqual({ value: 42, hasSender: true })
   })
 
   it('resolves a custom Vite manifest path', async () => {

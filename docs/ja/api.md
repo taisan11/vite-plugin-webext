@@ -6,7 +6,7 @@
 
 | オプション | 型 | デフォルト・動作 |
 | --- | --- | --- |
-| `manifest` | `WebExtensionManifest` または `(browser) => WebExtensionManifest` | 必須 |
+| `manifest` | `ManifestConfig` または `(browser) => ManifestConfig` | 必須。`chrome` / `firefox` ブロックによるブラウザ別上書きに対応 |
 | `defaultBrowser` | `'chrome'` / `'firefox'` | ブラウザ指定 mode 以外で使用。その場合は指定必須 |
 | `staticTransform` | `boolean` | `true`。browser/chrome namespace の変換のみ制御 |
 | `unavailableApi` | `'error'` / `'warn'` / `'ignore'` | `'error'`。namespace 変換とは独立 |
@@ -20,6 +20,28 @@
 
 `chrome` / `firefox` / `chrome-zip` / `firefox-zip` mode は `defaultBrowser` より優先されます。
 それ以外の mode は `defaultBrowser` を使い、対象が決まらなければエラーにします。
+
+## ブラウザ別 manifest
+
+`ManifestConfig` は `WebExtensionManifest` に型付きの `chrome` / `firefox` ブロックを追加した型です。それぞれ `ManifestOverride<ChromeManifest>` / `ManifestOverride<FirefoxManifest>` として検証されます。対象ブラウザに一致するブロックだけが出力 manifest へ deep merge され、`chrome` / `firefox` キーは生成される `manifest.json` から取り除かれます。上書きブロック内の配列はベースの配列を置き換えます。manifest のエントリ収集は解決後の対象 manifest から行うため、片方のブラウザブロックにだけ書いたエントリがもう片方でバンドルされることはありません。
+
+```ts
+webext({
+  manifest: {
+    manifest_version: 3,
+    name: 'My Extension',
+    version: '1.0.0',
+    chrome: { minimum_chrome_version: '120' },
+    firefox: {
+      browser_specific_settings: {
+        gecko: { id: 'my-extension@example.com', strict_min_version: '128.0' },
+      },
+    },
+  },
+})
+```
+
+別ファイルで manifest を型付けするための `defineManifest()` と、`ChromeManifest`、`FirefoxManifest`、`BrowserManifest`、`ManifestOverride`、`ManifestConfig` 型を export しています。
 
 ## namespace 変換と API 検証
 
@@ -92,14 +114,19 @@ i18n を有効にする場合、`manifest.default_locale` が必要です。loca
 ## messaging
 
 ```ts
-import { sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
+import { onMessage, sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
 
 const result = await sendMessage('getProfile', { userId: '42' })
 await sendMessageToTab(1, 'getProfile', { userId: '42' })
+
+const removeListener = onMessage('getProfile', async (payload, sender) => {
+  return { name: payload.userId }
+})
 ```
 
 `staticTransform` に関係なく、対象ブラウザのネイティブな
-`runtime.sendMessage` / `tabs.sendMessage` に変換します。
+`runtime.sendMessage` / `tabs.sendMessage` と `runtime.onMessage` リスナーに変換します。
+`onMessage(type, handler)` は第1引数の `type` に一致するメッセージを `handler(payload, sender)` へ振り分けます。戻り値または Promise の解決値はレスポンスとして送信され、解除用の関数を返します。
 
 ## Vite 設定との関係
 
@@ -121,7 +148,7 @@ vite build --mode chrome-zip
 vite build --mode firefox-zip
 ```
 
-この mode では、出力をディスクに書き込む場合に常に ZIP を生成します。
+この mode では、出力をディスクに書き込む場合に常に `<browser>-<version>-source.zip` と `<browser>.zip`（ビルド済み拡張機能ディレクトリ）を生成します。
 通常の `chrome` / `firefox` mode では生成しません。
 
 source zip は Git リポジトリでは `.gitignore` を尊重し、ビルド成果物・依存関係・`.env*`、`.npmrc`、秘密鍵、証明書などの機密ファイルを常に除外します。

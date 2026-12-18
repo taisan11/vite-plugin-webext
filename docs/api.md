@@ -6,7 +6,7 @@ Requires Vite `^8.3.4`.
 
 | Option | Type | Default / behavior |
 | --- | --- | --- |
-| `manifest` | `WebExtensionManifest` or `(browser) => WebExtensionManifest` | Required |
+| `manifest` | `ManifestConfig` or `(browser) => ManifestConfig` | Required. Supports typed `chrome` / `firefox` override blocks |
 | `defaultBrowser` | `'chrome'` or `'firefox'` | Used outside browser-specific modes; otherwise required |
 | `staticTransform` | `boolean` | `true`; controls browser/chrome namespace rewriting only |
 | `unavailableApi` | `'error'`, `'warn'`, `'ignore'` | `'error'`; independent of namespace rewriting |
@@ -21,6 +21,37 @@ and ZIP modes respectively.
 
 `chrome`, `firefox`, `chrome-zip`, and `firefox-zip` modes select the target before
 `defaultBrowser`. Other modes use `defaultBrowser`; a missing target is an error.
+
+## Browser-specific manifests
+
+`ManifestConfig` extends `WebExtensionManifest` with optional `chrome` and
+`firefox` blocks typed as `ManifestOverride<ChromeManifest>` and
+`ManifestOverride<FirefoxManifest>`. The matching block is deep-merged into the
+output manifest for that browser only; the `chrome` and `firefox` keys are
+removed from the generated `manifest.json`. Arrays in an override replace the
+base array. Manifest entry collection uses the resolved target manifest, so
+entries declared only in one browser block are not bundled for the other
+browser.
+
+```ts
+webext({
+  manifest: {
+    manifest_version: 3,
+    name: 'My Extension',
+    version: '1.0.0',
+    chrome: { minimum_chrome_version: '120' },
+    firefox: {
+      browser_specific_settings: {
+        gecko: { id: 'my-extension@example.com', strict_min_version: '128.0' },
+      },
+    },
+  },
+})
+```
+
+`defineManifest()` is exported as an identity helper for typing standalone
+manifest files. `ChromeManifest`, `FirefoxManifest`, `BrowserManifest`,
+`ManifestOverride`, and `ManifestConfig` are exported types.
 
 ## Namespace rewriting and API validation
 
@@ -97,14 +128,22 @@ properties or computed expressions fail the build.
 ## Messaging
 
 ```ts
-import { sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
+import { onMessage, sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
 
 const result = await sendMessage('getProfile', { userId: '42' })
 await sendMessageToTab(1, 'getProfile', { userId: '42' })
+
+const removeListener = onMessage('getProfile', async (payload, sender) => {
+  return { name: payload.userId }
+})
 ```
 
 Calls are replaced with native `runtime.sendMessage` / `tabs.sendMessage` calls
-in the selected target namespace, independently of `staticTransform`.
+and a native `runtime.onMessage` listener in the selected target namespace,
+independently of `staticTransform`. `onMessage(type, handler)` routes messages
+whose `type` matches the first argument to `handler(payload, sender)`. A returned
+value or resolved Promise is sent as the response. It returns a cleanup function
+that removes the listener.
 
 ## Vite configuration contract
 
@@ -126,9 +165,10 @@ vite build --mode chrome-zip
 vite build --mode firefox-zip
 ```
 
-ZIP artifacts are always generated in these modes when output is written to disk.
-Normal `chrome` / `firefox` modes do not generate them. There is no ZIP option in
-`webext`; use the mode to select this behavior.
+ZIP artifacts are always generated in these modes when output is written to disk:
+`<browser>-<version>-source.zip` and `<browser>.zip` (the built extension
+directory). Normal `chrome` / `firefox` modes do not generate them. There is no
+ZIP option in `webext`; use the mode to select this behavior.
 
 The source zip respects `.gitignore` in a Git repository and always excludes
 build output, dependencies, and sensitive files such as `.env*`, `.npmrc`,

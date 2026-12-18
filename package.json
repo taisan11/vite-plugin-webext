@@ -1,6 +1,6 @@
 {
   "name": "@taisan11/vite-plugin-webext",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Vite plugin for cross-browser web extension builds",
   "module": "./dist/index.mjs",
   "main": "./dist/index.mjs",

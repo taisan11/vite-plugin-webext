@@ -62,6 +62,27 @@ export default defineConfig({
 As shown above, if you directly specify TypeScript files for required file names such as manifest entry points, they are bundled automatically.
 When using browser APIs for extensions, use `browser.*`.
 `browser.*` is statically transformed to `chrome.*` / `browser.*` according to the build target.
+
+For browser-specific manifest fields, use the typed `chrome` and `firefox` blocks. They are deep-merged into the shared manifest only for the matching target and stripped from the output manifest. Arrays in an override replace the base array.
+```ts
+webext({
+  manifest: {
+    manifest_version: 3,
+    name: 'My Extension',
+    version: '1.0.0',
+    action: { default_popup: 'src/popup/index.html' },
+    chrome: {
+      minimum_chrome_version: '120',
+    },
+    firefox: {
+      browser_specific_settings: {
+        gecko: { id: 'my-extension@example.com', strict_min_version: '128.0' },
+      },
+    },
+  },
+})
+```
+The `ChromeManifest` and `FirefoxManifest` types and `defineManifest()` helper are exported for typing manifests in separate files.
 #### Enabling types
 **This file is created automatically when you initialize with the CLI.**
 Create `src/env.d.ts` in your extension project and add the following:
@@ -78,15 +99,14 @@ The Vite `--mode` option is used to determine the target environment for the bui
 |---|---|
 |chrome|Builds for Chrome|
 |firefox|Builds for Firefox|
-|chrome-zip|Builds for Chrome and generates distribution source ZIP and dist ZIP|
-|firefox-zip|Builds for Firefox and generates distribution source ZIP and dist ZIP|
+|chrome-zip|Builds for Chrome and generates distribution source ZIP and `chrome.zip`|
+|firefox-zip|Builds for Firefox and generates distribution source ZIP and `firefox.zip`|
 
 For modes other than `chrome` / `firefox` / `chrome-zip` / `firefox-zip`, `defaultBrowser` is used.
 By default, output is written to `dist/chrome/` / `dist/firefox/`. `chrome-zip` / `firefox-zip` also generate the following ZIPs:
 
 - `dist/<browser>-<version>-source.zip`
-- `dist/<browser>-<version>-dist.zip`
-- `dist/<browser>-zip.zip`
+- `dist/<browser>.zip` (the built extension directory)
 ### Detailed API Reference
 #### import.meta.*
 `import.meta.env` defines the following values depending on the build target.
@@ -151,16 +171,22 @@ declare global {
 Typed helpers are available from `@taisan11/vite-plugin-webext/messaging`.
 
 ```ts
-import { sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
+import { onMessage, sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
 
 const profile = await sendMessage('getProfile', { userId: '42' })
 await sendMessageToTab(1, 'getProfile', { userId: '42' })
+
+const removeListener = onMessage('getProfile', async ({ userId }, sender) => {
+  return { name: userId }
+})
+// Call removeListener() to unregister the handler.
 ```
 
 At build time, they are statically replaced with the following native APIs.
 
 - `sendMessage(type, payload, options?)` → `browser.runtime.sendMessage({ type, payload }, options?)`
 - `sendMessageToTab(tabId, type, payload, options?)` → `browser.tabs.sendMessage(tabId, { type, payload }, options?)`
+- `onMessage(type, handler)` → a `runtime.onMessage` listener that routes matching `type` messages to `handler(payload, sender)` and returns a cleanup function. Returning a value or Promise sends it as the response; `sender` is forwarded from the browser event.
 
 #### injectScript/unlistedScript
 Specifying a script name and source in `unlistedScripts` builds it as an extension resource without registering it in `content_scripts`.

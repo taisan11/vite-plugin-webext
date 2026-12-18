@@ -25,7 +25,10 @@ import {
 } from './i18n/transform.ts'
 import { createMagicString, type MagicStringLike } from './magic-string.ts'
 import { rewriteMessagingCalls } from './messaging/transform.ts'
-import type { WebExtensionManifest } from './types/manifest.ts'
+import type { BrowserTarget } from './types/browser.ts'
+import type { ManifestConfig, WebExtensionManifest } from './types/manifest.ts'
+import type { ManifestFactory } from './manifest.ts'
+import { resolveBrowserManifest } from './utils/browser-manifest.ts'
 import { mergeBuildInputs } from './utils/build-inputs.ts'
 import {
   createOutputPathResolver,
@@ -41,8 +44,10 @@ import {
   type UnlistedScripts,
 } from './utils/unlisted-scripts.ts'
 
-export type BrowserTarget = 'chrome' | 'firefox'
-export type ManifestFactory = (browser: BrowserTarget) => WebExtensionManifest
+export { defineManifest } from './manifest.ts'
+export type { ManifestFactory } from './manifest.ts'
+export type { BrowserTarget } from './types/browser.ts'
+export type * from './types/manifest.ts'
 
 const UNLISTED_SCRIPT_PATHS_PLACEHOLDER = '__VITE_PLUGIN_WEBEXT_UNLISTED_SCRIPT_PATHS__'
 const execFileAsync = promisify(execFile)
@@ -50,8 +55,11 @@ const execFileAsync = promisify(execFile)
 export interface WebExtOptions {
   /** Fallback target when mode is not chrome / firefox (or their -zip modes). */
   defaultBrowser?: BrowserTarget
-  /** Required extension manifest, or a factory receiving the browser target. */
-  manifest: WebExtensionManifest | ManifestFactory
+  /**
+   * Required extension manifest, or a factory receiving the browser target.
+   * Use the `chrome` / `firefox` blocks for browser-specific overrides.
+   */
+  manifest: ManifestConfig | ManifestFactory
   /** How to handle unavailable browser APIs. Default: 'error'. Independent of staticTransform. */
   unavailableApi?: 'error' | 'warn' | 'ignore'
   /**
@@ -204,8 +212,9 @@ export function webext(options: WebExtOptions): Plugin {
         isZipMode = isBuild && env.mode.endsWith('-zip') && parseBrowserMode(env.mode) !== null
         activeBrowser = resolveBrowserTarget(env.mode, defaultBrowser)
         rootDir = path.resolve(config.root ?? process.cwd())
+        const resolvedManifest = typeof manifest === 'function' ? manifest(activeBrowser) : manifest
         sourceManifest = resolveUnlistedScriptManifest(
-          typeof manifest === 'function' ? manifest(activeBrowser) : manifest,
+          resolveBrowserManifest(resolvedManifest, activeBrowser),
           Object.keys(configuredUnlistedScripts),
         )
         config.define = {
@@ -380,10 +389,9 @@ export function webext(options: WebExtOptions): Plugin {
       const version = sourceManifest.version.replace(/[^A-Za-z0-9._-]/g, '_')
       await fs.mkdir(distRootDir, { recursive: true })
       const sourceZipPath = path.join(distRootDir, `${currentBrowser}-${version}-source.zip`)
-      const distZipPath = path.join(distRootDir, `${currentBrowser}-${version}-dist.zip`)
+      const browserZipPath = path.join(distRootDir, `${currentBrowser}.zip`)
       await createSourceZip(rootDir, sourceZipPath, [browserOutDir])
-      await createDirectoryZip(browserOutDir, distZipPath)
-      await fs.copyFile(distZipPath, path.join(distRootDir, `${currentBrowser}-zip.zip`))
+      await createDirectoryZip(browserOutDir, browserZipPath)
     },
   }
   return plugin

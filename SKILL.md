@@ -180,21 +180,23 @@ webext({
 Use the messaging helpers when a project wants typed message names and payloads while still emitting native extension API calls.
 
 ```ts
-import { sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
+import { onMessage, sendMessage, sendMessageToTab } from '@taisan11/vite-plugin-webext/messaging'
 
 await sendMessage('PING', { at: Date.now() })
 await sendMessageToTab(tabId, 'PING', { at: Date.now() })
+
+const removeListener = onMessage('PING', (payload, sender) => ({ ok: true }))
 ```
 
-At build time, helper calls are statically replaced with native `runtime.sendMessage` or `tabs.sendMessage` calls using the target namespace.
+At build time, helper calls are statically replaced with native `runtime.sendMessage`, `tabs.sendMessage`, or a `runtime.onMessage` listener using the target namespace. `onMessage(type, handler)` routes matching messages to `handler(payload, sender)`, sends a returned value or Promise result as the response, and returns a cleanup function.
 
 ## Manifest And Artifacts
 
-`manifest` is required as an object or `(browser) => manifest`. The plugin always enables Vite's build manifest (default `.vite/manifest.json`) and uses it to resolve extension resource paths. HTML pages are resolved from emitted asset metadata. Never rename generated output files or strip `src/` from their paths. `manifest.json` is reserved for the extension manifest.
+`manifest` is required as a `ManifestConfig` object or `(browser) => manifest`. Use typed `chrome` and `firefox` blocks for browser-specific manifest fields; only the matching block is deep-merged into the target output manifest and removed from the generated `manifest.json`. `ChromeManifest` / `FirefoxManifest` and `defineManifest()` are exported for typing. The plugin always enables Vite's build manifest (default `.vite/manifest.json`) and uses it to resolve extension resource paths. HTML pages are resolved from emitted asset metadata. Never rename generated output files or strip `src/` from their paths. `manifest.json` is reserved for the extension manifest.
 
 Content scripts and unlisted scripts are independently bundled without shared JS imports; HTML pages keep Vite's code splitting. Use `unlistedScripts: { main: 'src/main-world.ts' }` even for one script.
 
-ZIP artifacts are controlled only by `vite build --mode chrome-zip|firefox-zip`. Ordinary browser modes do not create ZIPs. `build.write: false` also skips ZIP generation.
+ZIP artifacts are controlled only by `vite build --mode chrome-zip|firefox-zip`. Ordinary browser modes do not create ZIPs. These modes generate `<browser>-<version>-source.zip` and `<browser>.zip` (built extension directory). `build.write: false` also skips ZIP generation.
 
 ## Validation
 

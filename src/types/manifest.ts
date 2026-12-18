@@ -944,12 +944,6 @@ export interface WebExtensionManifest {
 
   /** Chrome-specific settings (rarely used in manifest directly) */
   chrome_specific_settings?: ChromeSpecificSettings;
-
-  // -------------------------------------------------------------------------
-  // Catch-all for non-standard / future keys
-  // -------------------------------------------------------------------------
-
-  [key: string]: unknown;
 }
 
 // ---------------------------------------------------------------------------
@@ -974,6 +968,68 @@ export type ManifestV3 = WebExtensionManifest & {
   optional_host_permissions?: MatchPattern[];
   declarative_net_request?: DeclarativeNetRequest;
 };
+
+// ---------------------------------------------------------------------------
+// Browser-specific manifests and overrides
+// ---------------------------------------------------------------------------
+
+/** Manifest type for Chrome builds. Firefox-only keys are excluded. */
+export interface ChromeManifest extends Omit<
+  WebExtensionManifest,
+  "browser_specific_settings" | "sidebar_action" | "protocol_handlers" | "user_scripts"
+> {
+  /** Minimum Chrome version required to install the extension */
+  minimum_chrome_version?: VersionString;
+  /** Chrome-specific settings */
+  chrome_specific_settings?: ChromeSpecificSettings;
+  /** Chrome side panel */
+  side_panel?: SidePanel;
+}
+
+/** Manifest type for Firefox builds. Chrome-only keys are excluded. */
+export interface FirefoxManifest extends Omit<
+  WebExtensionManifest,
+  | "minimum_chrome_version"
+  | "chrome_specific_settings"
+  | "side_panel"
+  | "file_browser_handlers"
+  | "input_components"
+  | "nacl_modules"
+  | "update_url"
+> {
+  /** Firefox / Gecko-specific settings */
+  browser_specific_settings?: BrowserSpecificSettingsGecko;
+  /** Firefox sidebar */
+  sidebar_action?: SidebarAction;
+  /** Firefox protocol handlers */
+  protocol_handlers?: ProtocolHandler[];
+  /** Firefox user scripts API */
+  user_scripts?: UserScripts;
+}
+
+/** Manifest type selected by the build target. */
+export type BrowserManifest<T extends "chrome" | "firefox"> =
+  T extends "chrome" ? ChromeManifest : FirefoxManifest;
+
+/** Deep partial override used by browser-specific manifest blocks. Arrays replace the base value. */
+export type ManifestOverride<T> =
+  T extends (...args: never[]) => unknown ? T :
+  T extends readonly unknown[] ? T :
+  T extends object ? { [K in keyof T]?: ManifestOverride<T[K]> } :
+  T;
+
+export interface BrowserManifestOverrides {
+  /** Merged deeply into the shared manifest for Chrome builds only. */
+  chrome?: ManifestOverride<ChromeManifest>;
+  /** Merged deeply into the shared manifest for Firefox builds only. */
+  firefox?: ManifestOverride<FirefoxManifest>;
+}
+
+/**
+ * Manifest input accepted by `webext()`. In addition to normal manifest keys,
+ * `chrome` and `firefox` blocks provide browser-specific overrides.
+ */
+export interface ManifestConfig extends WebExtensionManifest, BrowserManifestOverrides {}
 
 // ---------------------------------------------------------------------------
 // Helper utilities

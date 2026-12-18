@@ -43,7 +43,7 @@ export default defineConfig({
 })
 ```
 
-`manifest` は必須です。`WebExtensionManifest` オブジェクト、またはブラウザ名を受け取るファクトリを指定します。
+`manifest` は必須です。`ManifestConfig` オブジェクト、またはブラウザ名を受け取るファクトリを指定します。
 
 ```ts
 webext({
@@ -52,6 +52,26 @@ webext({
     name: `My Extension (${browser})`,
     version: '1.0.0',
   }),
+})
+```
+
+ブラウザ別の manifest フィールドには型付きの `chrome` / `firefox` ブロックを使えます。一致するブロックだけがその対象向けに共有 manifest へ deep merge され、生成される `manifest.json` からは `chrome` / `firefox` キーが取り除かれます。配列はベースの配列を置き換えます。`chrome` / `firefox` ブロックはそれぞれ `ChromeManifest` / `FirefoxManifest` で型チェックされます。別ファイルで manifest を型付けする場合は `defineManifest()` を import してください。
+
+```ts
+webext({
+  manifest: {
+    manifest_version: 3,
+    name: 'My Extension',
+    version: '1.0.0',
+    chrome: {
+      minimum_chrome_version: '120',
+    },
+    firefox: {
+      browser_specific_settings: {
+        gecko: { id: 'my-extension@example.com', strict_min_version: '128.0' },
+      },
+    },
+  },
 })
 ```
 
@@ -103,8 +123,7 @@ vite build --mode firefox-zip
 生成されるファイル:
 
 - `<browser>-<version>-source.zip`
-- `<browser>-<version>-dist.zip`
-- `<browser>-zip.zip`
+- `<browser>.zip`（ビルド済み拡張機能ディレクトリ）
 
 通常の `chrome` / `firefox` build では ZIP は生成しません。切り替えは mode のみで行い、`zipArtifacts` オプションは廃止しました。`build.write: false` の場合も ZIP を生成しません。
 

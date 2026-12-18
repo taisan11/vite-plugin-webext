@@ -43,7 +43,7 @@ export default defineConfig({
 })
 ```
 
-`manifest` is required and accepts a `WebExtensionManifest` object or a factory receiving the target browser:
+`manifest` is required and accepts a `ManifestConfig` object or a factory receiving the target browser:
 
 ```ts
 webext({
@@ -52,6 +52,26 @@ webext({
     name: `My Extension (${browser})`,
     version: '1.0.0',
   }),
+})
+```
+
+Use the typed `chrome` and `firefox` blocks for browser-specific manifest fields. The matching block is deep-merged into the shared manifest for that target only and removed from the generated `manifest.json`; arrays replace the base array. `chrome` and `firefox` blocks are validated against `ChromeManifest` / `FirefoxManifest`. Import `defineManifest()` to type a manifest in a separate file.
+
+```ts
+webext({
+  manifest: {
+    manifest_version: 3,
+    name: 'My Extension',
+    version: '1.0.0',
+    chrome: {
+      minimum_chrome_version: '120',
+    },
+    firefox: {
+      browser_specific_settings: {
+        gecko: { id: 'my-extension@example.com', strict_min_version: '128.0' },
+      },
+    },
+  },
 })
 ```
 
@@ -103,8 +123,7 @@ vite build --mode firefox-zip
 The generated files are:
 
 - `<browser>-<version>-source.zip`
-- `<browser>-<version>-dist.zip`
-- `<browser>-zip.zip`
+- `<browser>.zip` (the built extension directory)
 
 Regular `chrome` and `firefox` builds do not create ZIP files. ZIP generation is controlled only by mode; there is no `zipArtifacts` option. No ZIP files are created with `build.write: false`.
 
